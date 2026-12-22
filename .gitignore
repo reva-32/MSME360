@@ -55,3 +55,11 @@ ehthumbs.db
 /backend/scratch/
 
 tmp/
+# AI and sensitive data
+backend/google-credentials.json
+frontend/.next/
+*.log
+test_output.txt
+test_result*.txt
+status*.txt
+commit_msg.txt
