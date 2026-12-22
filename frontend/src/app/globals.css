@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+@theme {
+  /* Brand */
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+
+  /* Layout */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+
+  /* Components */
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+
+  /* Typography */
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+
+  --font-sans: var(--font-sans);
+  --font-heading: var(--font-heading);
+
+  /* Radius */
+  --radius-card: var(--radius-card);
+}
+
+/* ==========================================================================
+   LIGHT THEME
+   ========================================================================== */
+
+:root {
+  /* Backgrounds */
+  --background: #FAF8F5;
+  --card: #FFFFFF;
+  --input: #FCFCFC;
+
+  /* Text */
+  --foreground: #222222;
+  --muted: #666666;
+  --subtle: #8F8F8F;
+
+  /* Sidebar */
+  --sidebar: #323232;
+  --sidebar-foreground: #FFFFFF;
+
+  /* Brand */
+  --primary: #1F5A92;
+  --primary-hover: #174774;
+
+  --accent: #2D8C5A;
+  --accent-hover: #246E47;
+
+  /* Border */
+  --border: #E6E1D8;
+
+  /* Radius */
+  --radius-card: 14px;
+}
+
+/* ==========================================================================
+   DARK THEME
+   ========================================================================== */
+
+html.dark {
+  --background: #090B11;
+  --card: #121520;
+  --input: #1A1F30;
+
+  --sidebar: #06080D;
+  --sidebar-foreground: #F8FAFC;
+
+  --foreground: #F8FAFC;
+  --muted: #94A3B8;
+  --subtle: #64748B;
+
+  --primary: #357bed;
+  --primary-hover: #1a51c6;
+
+  --accent: #10B981;
+  --accent-hover: #059669;
+
+  --border: #1E293B;
+}
+
+
+/* ==========================================================================
+   GLOBAL
+   ========================================================================== */
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  font-weight: 400;
+
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  transition:
+    background-color .2s ease,
+    color .2s ease,
+    border-color .2s ease;
+}
+
+/* Headings */
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.font-heading {
+  font-family: var(--font-heading);
+  letter-spacing: -0.04em;
+  font-weight: 700;
+}
+
+/* Body text */
+
+p,
+span,
+button,
+input,
+textarea,
+select,
+label,
+a {
+  font-family: var(--font-sans);
+}
+
+/* Selection */
+
+::selection {
+  background: var(--primary);
+  color: white;
+}
