@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import { GlassCard } from "@/components/ui/glass-card";
-import { EditDraftModal } from "@/components/EditDraftModal";
+import DashboardEditDraftModal from "@/components/DashboardEditDraftModal";
 import { AnimatedCounter } from "@/components/AnimatedCounter";
 import { toast } from "sonner";
 import {
@@ -720,7 +720,7 @@ const Dashboard = () => {
       </motion.div>
 
       {editModal.request && (
-        <EditDraftModal
+        <DashboardEditDraftModal
           open={editModal.open}
           onClose={() => setEditModal({ open: false, request: null })}
           platform={editModal.request.platform}
