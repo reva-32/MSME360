@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFormFetch } from "@/lib/api";
 import { AppLayout } from "@/components/AppLayout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -109,13 +109,22 @@ const Dashboard = () => {
 
   const pendingCount = requests.length;
 
-  async function sendReply(eventId: string, text: string) {
+  async function sendReply(eventId: string, text: string, files: File[] = []) {
     setSendingId(eventId);
     try {
-      const { error } = await apiFetch<{ success: boolean }>("/messages/reply", {
-        method: "POST",
-        body: JSON.stringify({ eventId, message: text }),
-      });
+      let error: string | null = null;
+      if (files.length > 0) {
+        const formData = new FormData();
+        formData.append("eventId", eventId);
+        formData.append("message", text);
+        files.forEach((file) => formData.append("attachments", file));
+        ({ error } = await apiFormFetch<{ success: boolean }>("/messages/reply", formData));
+      } else {
+        ({ error } = await apiFetch<{ success: boolean }>("/messages/reply", {
+          method: "POST",
+          body: JSON.stringify({ eventId, message: text }),
+        }));
+      }
       if (error) {
         toast.error(error);
         throw new Error(error);
