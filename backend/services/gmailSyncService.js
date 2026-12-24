@@ -294,6 +294,14 @@ async function enqueueReplyDraft(deps, tenantId, messageId) {
     'content.gmailMessageId': String(messageId),
   });
   if (!event) throw new Error(`Decision event missing for Gmail message ${messageId}; AI draft was not queued.`);
+  // Do not regenerate a draft on every five-minute mailbox poll.
+  if (deps.Draft && typeof deps.Draft.findOne === 'function') {
+    const existingDraft = await deps.Draft.findOne({
+      userId: tenantId,
+      eventId: String(event._id),
+    });
+    if (existingDraft) return;
+  }
   await worker.enqueueJob({
     type: 'ai_reply_draft',
     payload: { tenantId: String(tenantId), eventId: String(event._id) },
