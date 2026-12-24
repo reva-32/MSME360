@@ -24,6 +24,8 @@ const DecisionEvent = require('../models/DecisionEvent');
 const Draft = require('../models/Draft');
 const mongoose = require('mongoose');
 const gmailService = require('./gmailService');
+const { saveInboundMessage } = require('./inboxService');
+const { extractEmail, extractName } = require('./providers/gmailClient');
 const { filterMessage } = require('./messageFilter');
 const { isBounceMessage } = require('../services/deliveryService');
 const { isPlainObject } = require('../services/deliveryService');
@@ -247,75 +249,36 @@ async function persistCursor(deps, tenantId, tenantDoc, cursor) {
   }
 }
 
-async function createDecisionEvent(deps, tenantId, messageId, message, classification) {
-  const content = {
-    sender: message.sender || '',
-    text: message.text || '',
-    platform: 'gmail',
-    summary: classification.summary || message.summary || '',
-    category: classification.category || message.category || 'Inquiry',
-    priority: normalizePriority(classification.priority || message.priority),
-    isRead: message.isRead === true,
-    gmailMessageId: String(messageId),
-    senderEmail: message.senderEmail || message.replyTo || null,
-    subject: message.subject || null,
+async function createDecisionEvent(deps, tenantId, messageId, message, classification, tenantDoc = null) {
+  // Use the same canonical inbox ingestion path as Meta webhooks. It creates
+  // the required CUSTOMER_MSG event + embedding, links the customer, and
+  // retains Hindsight memory. The older direct insert omitted the required
+  // embedding and used an invalid DecisionEvent type.
+  const sender = message.sender || message.replyTo || '';
+  const senderEmail = extractEmail(sender) || extractEmail(message.replyTo) || '';
+  const senderName = extractName(sender);
+  const result = await saveInboundMessage({
+    userId: tenantId,
+    provider: 'gmail',
+    accountId: tenantDoc?.googleEmail || message.accountId || '',
+    externalMessageId: String(messageId),
+    senderId: senderEmail || sender,
+    senderName,
+    senderEmail,
+    text: message.text || message.body || message.summary || '',
+    subject: message.subject || '',
+    timestamp: message.receivedAt || message.timestamp || new Date(),
     threadId: message.threadId || null,
     rfcMessageId: message.rfcMessageId || null,
     references: message.references || null,
-    conversationId: message.threadId || String(messageId),
-  };
-
-  const doc = {
-    userId: tenantId,
-    type: 'message_received',
-    content,
-  };
-
-  try {
-    if (typeof deps.DecisionEvent.create === 'function') {
-      await deps.DecisionEvent.create(doc);
-    } else {
-      await deps.DecisionEvent.updateOne(
-        { userId: tenantId, 'content.gmailMessageId': String(messageId) },
-        { $setOnInsert: doc },
-        { upsert: true }
-      );
-    }
-    return { duplicate: false };
-  } catch (err) {
-    // The unique (userId, content.gmailMessageId) index is the final guard
-    // against duplicates (including two concurrent syncs racing).
-    if (err && err.code === 11000) {
-      return { duplicate: true };
-    }
-    throw err;
-  }
-}
-
-async function enqueueReplyDraft(deps, tenantId, messageId) {
-  // Unit tests commonly use in-memory model fakes without opening MongoDB.
-  // The production server starts this pipeline only after MongoDB is connected.
-  if (mongoose.connection.readyState !== 1 && !deps.jobWorker) return;
-  const worker = deps.jobWorker || require('./jobWorker');
-  if (!worker || typeof worker.enqueueJob !== 'function') return;
-  const event = await deps.DecisionEvent.findOne({
-    userId: tenantId,
-    'content.gmailMessageId': String(messageId),
+    metadata: {
+      category: classification?.category || message.category || 'Inquiry',
+      priority: classification?.priority || message.priority || 'medium',
+      summary: classification?.summary || message.summary || '',
+    },
+    raw: message.raw || null,
   });
-  if (!event) throw new Error(`Decision event missing for Gmail message ${messageId}; AI draft was not queued.`);
-  // Do not regenerate a draft on every five-minute mailbox poll.
-  if (deps.Draft && typeof deps.Draft.findOne === 'function') {
-    const existingDraft = await deps.Draft.findOne({
-      userId: tenantId,
-      eventId: String(event._id),
-    });
-    if (existingDraft) return;
-  }
-  await worker.enqueueJob({
-    type: 'ai_reply_draft',
-    payload: { tenantId: String(tenantId), eventId: String(event._id) },
-    dedupeKey: `ai_reply_draft:${tenantId}:${messageId}:${Math.floor(Date.now() / (5 * 60 * 1000))}`,
-  });
+  return { duplicate: Boolean(result?.duplicate), event: result?.event || null };
 }
 
 async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
@@ -363,7 +326,8 @@ async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
           category: existingMessage.category,
           priority: existingMessage.priority,
           summary: existingMessage.summary,
-        }
+        },
+        tenantDoc
       );
       await enqueueReplyDraft(deps, tenantId, id);
     } catch (err) {
@@ -454,7 +418,7 @@ let savedMessage;
 
   if (!filterDecision.filtered && !existingEvent) {
     try {
-      await createDecisionEvent(deps, tenantId, id, savedMessage || messageFields, classification);
+      await createDecisionEvent(deps, tenantId, id, savedMessage || messageFields, classification, tenantDoc);
       await enqueueReplyDraft(deps, tenantId, id);
     } catch (err) {
       err.messageId = id;
