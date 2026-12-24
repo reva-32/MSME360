@@ -537,6 +537,33 @@ const Dashboard = () => {
                               &ldquo;{req.message}&rdquo;
                             </p>
 
+                            {req.aiSummary ? (
+                              <div className="mt-3 rounded-lg border border-border/70 bg-muted/30 p-3">
+                                <div className="flex items-center gap-1.5 mb-1">
+                                  <Sparkles className="h-3 w-3 text-primary" />
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-primary">AI summary</span>
+                                  {req.aiAnalysis?.confidence != null ? (
+                                    <span className="ml-auto text-[10px] text-muted-foreground">
+                                      {Math.round(req.aiAnalysis.confidence * 100)}% confidence
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="text-xs text-foreground/80 leading-relaxed">{req.aiSummary}</p>
+                                {Array.isArray(req.aiAnalysis?.products) && req.aiAnalysis.products.length > 0 ? (
+                                  <p className="text-[11px] text-muted-foreground mt-2">
+                                    Extracted: {req.aiAnalysis.products.map((product: any) =>
+                                      `${product.quantity == null ? "Qty ?" : product.quantity} × ${product.name}`
+                                    ).join(", ")}
+                                  </p>
+                                ) : null}
+                                {req.aiAnalysis?.needs_attention ? (
+                                  <p className="text-[11px] text-amber-700 mt-2">
+                                    Owner review needed: {req.aiAnalysis.attention_reason || "Some details are uncertain."}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : null}
+
                             <div className="mt-3 p-3 rounded-xl bg-primary/[0.06] border border-primary/10">
                               <div className="flex items-center gap-1.5 mb-1.5">
                                 <Sparkles className="h-3.5 w-3.5 text-primary" />
