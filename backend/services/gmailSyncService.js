@@ -258,6 +258,12 @@ async function createDecisionEvent(deps, tenantId, messageId, message, classific
     priority: normalizePriority(classification.priority || message.priority),
     isRead: message.isRead === true,
     gmailMessageId: String(messageId),
+    senderEmail: message.senderEmail || message.replyTo || null,
+    subject: message.subject || null,
+    threadId: message.threadId || null,
+    rfcMessageId: message.rfcMessageId || null,
+    references: message.references || null,
+    conversationId: message.threadId || String(messageId),
   };
 
   const doc = {
