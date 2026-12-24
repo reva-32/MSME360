@@ -202,6 +202,13 @@ const SmartInbox = () => {
   useEffect(() => {
     loadConversations();
     loadIntegrationStatus();
+    // Gmail is synchronized by the backend worker; refresh the inbox view
+    // independently so newly ingested messages appear without a manual click.
+    const refreshTimer = window.setInterval(async () => {
+      const { data } = await apiFetch<{ conversations: Conversation[] }>("/messages/conversations?limit=500");
+      if (data?.conversations) setConversations(data.conversations);
+    }, 15000);
+    return () => window.clearInterval(refreshTimer);
   }, []);
 
   const filtered = useMemo(
