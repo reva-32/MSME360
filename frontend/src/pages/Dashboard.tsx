@@ -779,7 +779,7 @@ const Dashboard = () => {
           platform={editModal.request.platform}
           customerName={editModal.request.name}
           initialDraft={editModal.request.aiDraft}
-          onSend={(text) => sendReply(editModal.request.id, text)}
+          onSend={(text, files) => sendReply(editModal.request.id, text, files)}
         />
       )}
     </AppLayout>
