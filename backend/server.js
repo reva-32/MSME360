@@ -57,19 +57,10 @@ const draftRoutes = require('./routes/drafts');
 console.log('   - Draft routes ready');
 const jobWorker = require('./services/jobWorker');
 const gmailScheduler = require('./services/gmailScheduler');
-const replyDraftService = require('./services/replyDraftService');
+const registerJobHandlers = require('./services/registerJobHandlers');
 
-// AI drafting runs as a durable background job, never inside Gmail's webhook request.
-jobWorker.registerHandler('ai_reply_draft', async (payload) => {
-  if (!payload || !payload.tenantId || !payload.eventId) {
-    throw new Error('ai_reply_draft job requires tenantId and eventId.');
-  }
-  return replyDraftService.generateReplyDraft({
-    userId: payload.tenantId,
-    eventId: payload.eventId,
-    actor: 'MSME-360 Gmail AI agent',
-  });
-});
+// Register the same durable job handlers used by every worker entrypoint.
+registerJobHandlers(jobWorker);
 
 
 const app  = express();
