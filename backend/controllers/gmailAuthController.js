@@ -265,8 +265,30 @@ exports.manualSync = async (req, res) => {
         metadata: { labelIds: parsed.labelIds },
       });
 
-      if (result.duplicate) skipped += 1;
-      else synced += 1;
+      if (result.duplicate) {
+        skipped += 1;
+      } else {
+        synced += 1;
+
+        // The manual inbox path uses saveInboundMessage directly rather than
+        // gmailSyncService, so enqueue the same AI-draft job for new events.
+        if (result.event?._id) {
+          try {
+            const tenantId = String(user._id);
+            const eventId = String(result.event._id);
+            const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+            await require('../services/jobWorker').enqueueJob({
+              type: 'ai_reply_draft',
+              payload: { tenantId, eventId },
+              dedupeKey: `ai_reply_draft:${tenantId}:${eventId}:${bucket}`,
+              runAt: new Date(),
+            });
+          } catch (queueErr) {
+            errors.push('Message synced, but its AI reply draft could not be queued');
+            console.warn('⚠️ Manual Gmail AI draft could not be queued:', queueErr.message);
+          }
+        }
+      }
     }
 
     await persistRefreshedTokens(User, user._id, auth.credentials);
