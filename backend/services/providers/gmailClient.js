@@ -147,7 +147,7 @@ function encodeSubject(subject) {
   return `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
 }
 
-function buildRawReply({ from, to, subject, body, inReplyTo, references }) {
+function buildRawReply({ from, to, subject, body, inReplyTo, references, attachments = [] }) {
   const safeSubject = cleanHeader(subject || 'Re: your message');
   const subjectLine = /^re:/i.test(safeSubject) ? safeSubject : `Re: ${safeSubject}`;
   const headers = [
@@ -155,16 +155,50 @@ function buildRawReply({ from, to, subject, body, inReplyTo, references }) {
     `To: ${cleanHeader(to)}`,
     `Subject: ${encodeSubject(subjectLine)}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: 8bit',
   ];
   if (inReplyTo) headers.push(`In-Reply-To: ${cleanHeader(inReplyTo)}`);
   if (references) headers.push(`References: ${cleanHeader(references)}`);
-  const raw = `${headers.join('\r\n')}\r\n\r\n${String(body).replace(/\r?\n/g, '\r\n')}`;
+
+  let mimeBody;
+  if (!Array.isArray(attachments) || attachments.length === 0) {
+    headers.push('Content-Type: text/plain; charset="UTF-8"');
+    headers.push('Content-Transfer-Encoding: 8bit');
+    mimeBody = String(body).replace(/\r?\n/g, '\r\n');
+  } else {
+    const boundary = `msme360_${require('crypto').randomBytes(12).toString('hex')}`;
+    headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+    const parts = [
+      `--${boundary}`,
+      'Content-Type: text/plain; charset="UTF-8"',
+      'Content-Transfer-Encoding: 8bit',
+      '',
+      String(body).replace(/\r?\n/g, '\r\n'),
+    ];
+    for (const file of attachments) {
+      if (!file || !Buffer.isBuffer(file.buffer)) continue;
+      const filename = cleanHeader(file.originalname || 'attachment').replace(/["\\]/g, '_');
+      const mimeType = /^[\w.+-]+\/[\w.+-]+$/.test(file.mimetype || '')
+        ? file.mimetype
+        : 'application/octet-stream';
+      const encoded = file.buffer.toString('base64').match(/.{1,76}/g)?.join('\r\n') || '';
+      parts.push(
+        `--${boundary}`,
+        `Content-Type: ${mimeType}; name="${filename}"`,
+        `Content-Disposition: attachment; filename="${filename}"`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        encoded
+      );
+    }
+    parts.push(`--${boundary}--`, '');
+    mimeBody = parts.join('\r\n');
+  }
+
+  const raw = `${headers.join('\r\n')}\r\n\r\n${mimeBody}`;
   return Buffer.from(raw, 'utf8').toString('base64url');
 }
 
-async function sendGmailReply({ User, user, event, text }) {
+async function sendGmailReply({ User, user, event, text, attachments = [] }) {
   const { auth, gmail } = getAuthedGmail(user);
   const content = event.content || {};
   const to = content.senderEmail || extractEmail(content.sender);
@@ -178,6 +212,7 @@ async function sendGmailReply({ User, user, event, text }) {
     body: text,
     inReplyTo: content.rfcMessageId,
     references: [content.references, content.rfcMessageId].filter(Boolean).join(' '),
+    attachments,
   });
 
   const requestBody = { raw };
