@@ -21,6 +21,7 @@
 const User = require('../models/User');
 const Message = require('../models/Message');
 const DecisionEvent = require('../models/DecisionEvent');
+const Draft = require('../models/Draft');
 const mongoose = require('mongoose');
 const gmailService = require('./gmailService');
 const { filterMessage } = require('./messageFilter');
