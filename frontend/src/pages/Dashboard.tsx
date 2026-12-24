@@ -109,16 +109,31 @@ const Dashboard = () => {
 
   const pendingCount = requests.length;
 
-  async function sendReply(eventId: string, text: string, files: File[] = []) {
+  async function sendReply(eventId: string, text: string, files: File[] = [], draftInfo: any = null) {
     setSendingId(eventId);
     try {
       let error: string | null = null;
-      if (files.length > 0) {
+      if (draftInfo?.draftId && files.length === 0) {
+        // Use the versioned draft lifecycle so approval, delivery and audit
+        // status stay consistent instead of sending around the saved draft.
+        ({ error } = await apiFetch<{ success: boolean }>(`/drafts/${draftInfo.draftId}/approve`, {
+          method: "POST",
+          body: JSON.stringify({ version: draftInfo.draftVersion, finalText: text }),
+        }));
+      } else if (files.length > 0) {
         const formData = new FormData();
         formData.append("eventId", eventId);
         formData.append("message", text);
         files.forEach((file) => formData.append("attachments", file));
         ({ error } = await apiFormFetch<{ success: boolean }>("/messages/reply", formData));
+        if (!error && draftInfo?.draftId) {
+          // The manual attachment send path has delivered the reply outside
+          // the draft delivery service; close the stale draft audit record.
+          await apiFetch(`/drafts/${draftInfo.draftId}/reject`, {
+            method: "POST",
+            body: JSON.stringify({ version: draftInfo.draftVersion, note: "Reply sent with file attachment." }),
+          });
+        }
       } else {
         ({ error } = await apiFetch<{ success: boolean }>("/messages/reply", {
           method: "POST",
@@ -267,6 +282,7 @@ const Dashboard = () => {
                 aiSummary: analysis?.summary || d.content?.summary || "",
                 aiAnalysis: analysis,
                 draftId: draft?._id || null,
+                draftVersion: draft?.version || null,
               };
             });
           setRequests(msgs);
@@ -622,7 +638,7 @@ const Dashboard = () => {
                                 toast.error("No AI draft is available yet. Edit the reply to write one.");
                                 return;
                               }
-                              sendReply(req.id, draft).catch(() => {});
+                              sendReply(req.id, draft, [], req).catch(() => {});
                             }}
                           >
                             {sendingId === req.id ? (
@@ -779,7 +795,7 @@ const Dashboard = () => {
           platform={editModal.request.platform}
           customerName={editModal.request.name}
           initialDraft={editModal.request.aiDraft}
-          onSend={(text, files) => sendReply(editModal.request.id, text, files)}
+          onSend={(text, files) => sendReply(editModal.request.id, text, files, editModal.request)}
         />
       )}
     </AppLayout>
