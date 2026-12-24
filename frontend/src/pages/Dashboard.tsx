@@ -219,7 +219,10 @@ const Dashboard = () => {
     async function loadData() {
       try {
         setLoading(true);
-        const { data, error } = await apiFetch<any[]>("/events?limit=200");
+        const [{ data, error }, { data: draftResponse, error: draftError }] = await Promise.all([
+          apiFetch<any[]>("/events?limit=200"),
+          apiFetch<{ data: any[] }>("/drafts?status=ready&limit=100"),
+        ]);
 
         if (error) {
           console.warn("⚠️ Dashboard partial load error:", error);
@@ -229,23 +232,33 @@ const Dashboard = () => {
 
         if (data && Array.isArray(data)) {
           setEvents(data);
+          if (draftError) console.warn("Dashboard draft load warning:", draftError);
+          const drafts = Array.isArray(draftResponse?.data) ? draftResponse.data : [];
+          const draftsByEvent = new Map(drafts.map((draft: any) => [String(draft.eventId), draft]));
 
           const msgs = data
             .filter(
               (d: any) =>
-                d.type === "CUSTOMER_MSG" &&
+                ["CUSTOMER_MSG", "message_received"].includes(String(d.type || "")) &&
                 String(d.status || "PENDING").toUpperCase() === "PENDING" &&
                 d.content?.direction !== "outbound",
             )
-            .map((d: any) => ({
-              id: d._id,
-              name: d.content?.name || "Customer",
-              platform: (d.content?.platform || "WhatsApp") as Platform,
-              time: d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "Recent",
-              initials: (d.content?.name || "CC").substring(0, 2).toUpperCase(),
-              message: d.content?.message || d.content?.text || "New message received",
-              aiDraft: d.content?.aiDraft || "",
-            }));
+            .map((d: any) => {
+              const draft: any = draftsByEvent.get(String(d._id));
+              const analysis = draft?.analysis || null;
+              return {
+                id: d._id,
+                name: d.content?.name || d.content?.sender || "Customer",
+                platform: (d.content?.platform === "gmail" ? "Email" : d.content?.platform || "WhatsApp") as Platform,
+                time: d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "Recent",
+                initials: (d.content?.name || d.content?.sender || "CC").substring(0, 2).toUpperCase(),
+                message: d.content?.message || d.content?.text || "New message received",
+                aiDraft: d.content?.aiDraft || draft?.finalText || draft?.aiText || "",
+                aiSummary: analysis?.summary || d.content?.summary || "",
+                aiAnalysis: analysis,
+                draftId: draft?._id || null,
+              };
+            });
           setRequests(msgs);
 
           const today = startOfDay(new Date());
