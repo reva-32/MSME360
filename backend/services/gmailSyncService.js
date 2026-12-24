@@ -312,7 +312,7 @@ async function enqueueReplyDraft(deps, tenantId, messageId) {
   await worker.enqueueJob({
     type: 'ai_reply_draft',
     payload: { tenantId: String(tenantId), eventId: String(event._id) },
-    dedupeKey: `ai_reply_draft:${tenantId}:${messageId}`,
+    dedupeKey: `ai_reply_draft:${tenantId}:${messageId}:${Math.floor(Date.now() / (5 * 60 * 1000))}`,
   });
 }
 
