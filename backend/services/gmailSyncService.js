@@ -27,7 +27,6 @@ const gmailService = require('./gmailService');
 const { filterMessage } = require('./messageFilter');
 const { isBounceMessage } = require('../services/deliveryService');
 const { isPlainObject } = require('../services/deliveryService');
-const defaultJobWorker = require('./jobWorker');
 
 function compareHistoryIds(a, b) {
   if (a == null && b == null) return 0;
@@ -297,7 +296,7 @@ async function enqueueReplyDraft(deps, tenantId, messageId) {
   // Unit tests commonly use in-memory model fakes without opening MongoDB.
   // The production server starts this pipeline only after MongoDB is connected.
   if (mongoose.connection.readyState !== 1 && !deps.jobWorker) return;
-  const worker = deps.jobWorker || defaultJobWorker;
+  const worker = deps.jobWorker || require('./jobWorker');
   if (!worker || typeof worker.enqueueJob !== 'function') return;
   const event = await deps.DecisionEvent.findOne({
     userId: tenantId,
@@ -728,7 +727,6 @@ function createGmailSyncService(overrides = {}) {
     DecisionEvent,
     Draft,
     gmailService,
-    jobWorker: defaultJobWorker,
     ...overrides,
   };
 
