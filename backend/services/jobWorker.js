@@ -12,7 +12,7 @@
 const os = require('os');
 const crypto = require('crypto');
 const Job = require('../models/Job');
-const User = require('../models/User');
+const User = require('../models/user');
 const gmailService = require('./gmailService');
 const gmailSyncService = require('./gmailSyncService');
 
