@@ -294,6 +294,9 @@ async function createDecisionEvent(deps, tenantId, messageId, message, classific
 }
 
 async function enqueueReplyDraft(deps, tenantId, messageId) {
+  // Unit tests commonly use in-memory model fakes without opening MongoDB.
+  // The production server starts this pipeline only after MongoDB is connected.
+  if (mongoose.connection.readyState !== 1 && !deps.jobWorker) return;
   const worker = deps.jobWorker || defaultJobWorker;
   if (!worker || typeof worker.enqueueJob !== 'function') return;
   const event = await deps.DecisionEvent.findOne({
