@@ -82,6 +82,10 @@ exports.sendReply = async (req, res) => {
   if (text.length > MAX_REPLY_LENGTH) {
     return res.status(400).json({ error: `Replies are limited to ${MAX_REPLY_LENGTH} characters.` });
   }
+  const totalAttachmentBytes = attachments.reduce((total, file) => total + Number(file.size || 0), 0);
+  if (totalAttachmentBytes > 18 * 1024 * 1024) {
+    return res.status(413).json({ error: 'Combined attachments must be 18 MB or smaller.' });
+  }
 
   try {
     // Tenant-scoped lookup: another business's event returns 404.
