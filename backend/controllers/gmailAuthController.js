@@ -145,7 +145,7 @@ exports.authCallback = async (req, res) => {
     await persistRefreshedTokens(User, user._id, oauth2Client.credentials);
     // Kick off the first mailbox catch-up immediately after OAuth succeeds.
     try {
-      await jobWorker.enqueueJob({
+      await require('../services/jobWorker').enqueueJob({
         type: 'gmail_sync',
         payload: { tenantId: String(user._id), trigger: 'connected' },
         dedupeKey: `gmail_sync:${user._id}:connected:${Date.now()}`,
