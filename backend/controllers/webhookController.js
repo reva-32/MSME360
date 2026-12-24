@@ -14,6 +14,7 @@ const {
 } = require('../services/providers/gmailClient');
 const { safeEqual } = require('../utils/secretBox');
 const env = require('../config/env');
+const jobWorker = require('../services/jobWorker');
 
 /**
  * Handle Meta Webhook Verification (required by Meta).
@@ -240,80 +241,23 @@ exports.receiveGmailWebhook = async (req, res) => {
     if (!message?.data) return res.status(200).send('OK');
 
     const dataJson = JSON.parse(Buffer.from(message.data, 'base64').toString('utf-8'));
-    const emailAddress = dataJson.emailAddress;
+    const emailAddress = String(dataJson.emailAddress || '').toLowerCase();
     const newHistoryId = dataJson.historyId ? String(dataJson.historyId) : null;
     if (!emailAddress || !newHistoryId) return res.status(200).send('OK');
 
-    const user = await User.findOne({ googleEmail: String(emailAddress).toLowerCase() });
-    if (!user || !user.googleRefreshToken) return res.status(200).send('OK');
-
-    const { auth, gmail } = getAuthedGmail(user);
-    const startHistoryId = user.lastGmailHistoryId
-      ? String(user.lastGmailHistoryId)
-      : String(Math.max(1, parseInt(newHistoryId, 10) - 10));
-
-    let historyRes;
-    try {
-      historyRes = await gmail.users.history.list({
-        userId: 'me',
-        startHistoryId,
-        historyTypes: ['messageAdded'],
-      });
-    } catch (err) {
-      if (err?.code === 404) {
-        // Pub/Sub history windows expire; continue from the current point.
-        await User.findByIdAndUpdate(user._id, { lastGmailHistoryId: newHistoryId });
-        await persistRefreshedTokens(User, user._id, auth.credentials);
-        return res.status(200).send('OK');
-      }
-      console.error('❌ Gmail history.list failed:', err.message);
-      // Ask Pub/Sub to redeliver instead of dropping the notification.
-      return res.status(500).send('RETRY');
+    const user = await User.findOne({ googleEmail: emailAddress }).select('_id googleRefreshToken gmailReconnectRequired');
+    if (!user || !user.googleRefreshToken || user.gmailReconnectRequired) {
+      return res.status(200).send('OK');
     }
 
-    let processed = 0;
-    for (const history of historyRes.data.history || []) {
-      for (const added of history.messagesAdded || []) {
-        const messageId = added.message?.id;
-        if (!messageId) continue;
-
-        let msgRes;
-        try {
-          msgRes = await gmail.users.messages.get({ userId: 'me', id: messageId, format: 'full' });
-        } catch (err) {
-          console.warn('⚠️ Could not fetch a Gmail message:', err.message);
-          continue;
-        }
-
-        const parsed = parseGmailMessage(msgRes.data, emailAddress);
-        // Skip mail sent from the connected account itself.
-        if (parsed.labelIds.includes('SENT')) continue;
-        if (extractEmail(parsed.from) === String(emailAddress).toLowerCase()) continue;
-
-        const senderEmail = extractEmail(parsed.from);
-        await saveInboundMessage({
-          userId: user._id,
-          provider: 'gmail',
-          accountId: String(emailAddress).toLowerCase(),
-          externalMessageId: parsed.id,
-          senderId: senderEmail,
-          senderName: extractName(parsed.from),
-          senderEmail,
-          text: parsed.body || parsed.snippet,
-          subject: parsed.subject,
-          timestamp: parsed.date ? new Date(parsed.date) : new Date(),
-          threadId: parsed.threadId,
-          rfcMessageId: parsed.rfcMessageId,
-          references: parsed.references,
-          metadata: { labelIds: parsed.labelIds },
-        });
-        processed += 1;
-      }
-    }
-
-    await User.findByIdAndUpdate(user._id, { lastGmailHistoryId: newHistoryId });
-    await persistRefreshedTokens(User, user._id, auth.credentials);
-    if (processed > 0) console.log(`✅ Saved ${processed} new Gmail message(s)`);
+    // Acknowledge only after durable enqueue. The worker performs the same
+    // tenant-scoped, idempotent sync used by polling/manual catch-up, including
+    // structured AI analysis and reply-draft generation.
+    await jobWorker.enqueueJob({
+      type: 'gmail_sync',
+      payload: { tenantId: String(user._id), historyId: newHistoryId, trigger: 'push' },
+      dedupeKey: `gmail_sync:${user._id}:push:${newHistoryId}`,
+    });
     return res.status(200).send('OK');
   } catch (err) {
     console.error('❌ Gmail webhook processing error:', err.message);
