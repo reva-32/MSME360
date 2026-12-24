@@ -12,7 +12,7 @@
  * has more than one active gmail_sync / watch-renewal job at a time.
  */
 
-const User = require('../models/User');
+const User = require('../models/user');
 const gmailService = require('./gmailService');
 const gmailSyncService = require('./gmailSyncService');
 const defaultJobWorker = require('./jobWorker');
