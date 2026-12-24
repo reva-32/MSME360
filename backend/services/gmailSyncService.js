@@ -26,6 +26,7 @@ const gmailService = require('./gmailService');
 const { filterMessage } = require('./messageFilter');
 const { isBounceMessage } = require('../services/deliveryService');
 const { isPlainObject } = require('../services/deliveryService');
+const defaultJobWorker = require('./jobWorker');
 
 function compareHistoryIds(a, b) {
   if (a == null && b == null) return 0;
@@ -285,6 +286,21 @@ async function createDecisionEvent(deps, tenantId, messageId, message, classific
   }
 }
 
+async function enqueueReplyDraft(deps, tenantId, messageId) {
+  const worker = deps.jobWorker || defaultJobWorker;
+  if (!worker || typeof worker.enqueueJob !== 'function') return;
+  const event = await deps.DecisionEvent.findOne({
+    userId: tenantId,
+    'content.gmailMessageId': String(messageId),
+  });
+  if (!event) throw new Error(`Decision event missing for Gmail message ${messageId}; AI draft was not queued.`);
+  await worker.enqueueJob({
+    type: 'ai_reply_draft',
+    payload: { tenantId: String(tenantId), eventId: String(event._id) },
+    dedupeKey: `ai_reply_draft:${tenantId}:${messageId}`,
+  });
+}
+
 async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
   const id = String(messageId);
 
@@ -301,6 +317,9 @@ async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
 
   // Already saved and audited — nothing to fetch.
   if (existingMessage && existingEvent) {
+    if (existingMessage.status !== 'filtered') {
+      await enqueueReplyDraft(deps, tenantId, id);
+    }
     return {
       duplicate: true,
       messageId: id,
@@ -329,6 +348,7 @@ async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
           summary: existingMessage.summary,
         }
       );
+      await enqueueReplyDraft(deps, tenantId, id);
     } catch (err) {
       err.messageId = id;
       throw err;
@@ -418,6 +438,7 @@ let savedMessage;
   if (!filterDecision.filtered && !existingEvent) {
     try {
       await createDecisionEvent(deps, tenantId, id, savedMessage || messageFields, classification);
+      await enqueueReplyDraft(deps, tenantId, id);
     } catch (err) {
       err.messageId = id;
       throw err;
@@ -689,6 +710,7 @@ function createGmailSyncService(overrides = {}) {
     DecisionEvent,
     Draft,
     gmailService,
+    jobWorker: defaultJobWorker,
     ...overrides,
   };
 
