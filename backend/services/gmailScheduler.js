@@ -93,7 +93,7 @@ function createGmailScheduler(overrides = {}) {
         const { created } = await deps.jobWorker.enqueueJob({
           type: 'gmail_watch_renew',
           payload: { tenantId, trigger: 'schedule' },
-          dedupeKey: `gmail_watch_renew:${tenantId}`,
+          dedupeKey: `gmail_watch_renew:${tenantId}:${Math.floor(now.getTime() / renewIntervalMs)}`,
           runAt: now,
           now,
         });
@@ -144,7 +144,7 @@ function createGmailScheduler(overrides = {}) {
         const { created } = await deps.jobWorker.enqueueJob({
           type: 'gmail_sync',
           payload: { tenantId, trigger: 'poll' },
-          dedupeKey: `gmail_sync:${tenantId}`,
+          dedupeKey: `gmail_sync:${tenantId}:${Math.floor(now.getTime() / pollIntervalMs)}`,
           runAt: now,
           now,
         });
