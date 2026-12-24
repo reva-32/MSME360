@@ -1,7 +1,7 @@
 'use strict';
 
 const express = require('express');
-const protect = require('../middleware/auth');
+const { authMiddleware: protect } = require('../middleware/auth');
 const defaultDraftService = require('../services/draftService');
 const defaultDeliveryService = require('../services/deliveryService');
 
