@@ -216,9 +216,10 @@ const Dashboard = () => {
   }, [events]);
 
   useEffect(() => {
+    let initialLoad = true;
     async function loadData() {
       try {
-        setLoading(true);
+        if (initialLoad) setLoading(true);
         const [{ data, error }, { data: draftResponse, error: draftError }] = await Promise.all([
           apiFetch<any[]>("/events?limit=200"),
           apiFetch<{ data: any[] }>("/drafts?status=ready&limit=100"),
@@ -280,9 +281,12 @@ const Dashboard = () => {
         console.error("🔥 Dashboard crash prevented:", err);
       } finally {
         setLoading(false);
+        initialLoad = false;
       }
     }
     loadData();
+    const refreshTimer = window.setInterval(loadData, 20000);
+    return () => window.clearInterval(refreshTimer);
   }, []);
 
   const user = getStoredUser();
