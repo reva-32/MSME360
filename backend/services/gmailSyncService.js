@@ -90,6 +90,15 @@ async function enqueueReplyDraft(deps, tenantId, messageId) {
 
   if (!event?._id) return null;
 
+  // A replay must never replace a draft the owner may have edited, approved,
+  // rejected or sent. Failed jobs remain retryable because no draft exists yet.
+  const existingDraft = await deps.Draft.findOne({
+    userId: tenantId,
+    eventId: String(event._id),
+  }).select('_id');
+
+  if (existingDraft) return null;
+
   const worker = deps.jobWorker || require('./jobWorker');
   const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
   return worker.enqueueJob({
