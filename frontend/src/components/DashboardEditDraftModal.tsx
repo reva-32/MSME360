@@ -7,7 +7,7 @@ type Props = {
   customerName?: string;
   initialDraft?: string;
   onClose: () => void;
-  onSend: (text: string) => Promise<unknown> | unknown;
+  onSend: (text: string, files: File[]) => Promise<unknown> | unknown;
 };
 
 export default function DashboardEditDraftModal({
@@ -20,9 +20,10 @@ export default function DashboardEditDraftModal({
 }: Props) {
   const [text, setText] = useState(initialDraft);
   const [sending, setSending] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
 
   useEffect(() => {
-    if (open) setText(initialDraft);
+    if (open) { setText(initialDraft); setFiles([]); }
   }, [open, initialDraft]);
 
   if (!open) return null;
@@ -32,7 +33,7 @@ export default function DashboardEditDraftModal({
     if (!reply || sending) return;
     setSending(true);
     try {
-      await onSend(reply);
+      await onSend(reply, files);
     } finally {
       setSending(false);
     }
@@ -70,6 +71,26 @@ export default function DashboardEditDraftModal({
           placeholder="Write your reply..."
           className="w-full resize-y rounded-xl border border-border bg-background p-3 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
         />
+
+        {platform === "Email" ? (
+          <div className="space-y-2">
+            <label htmlFor="customer-reply-files" className="block text-xs font-semibold uppercase text-muted-foreground">
+              Attach invoice or document (up to 5 files, 10 MB each)
+            </label>
+            <input
+              id="customer-reply-files"
+              type="file"
+              multiple
+              accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.csv,.txt"
+              onChange={(event) => setFiles(Array.from(event.target.files || []).slice(0, 5))}
+              disabled={sending}
+              className="block w-full text-xs text-muted-foreground file:mr-3 file:rounded-lg file:border-0 file:bg-muted file:px-3 file:py-2 file:text-xs file:font-semibold"
+            />
+            {files.length > 0 ? (
+              <p className="text-xs text-muted-foreground">Selected: {files.map((file) => file.name).join(", ")}</p>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap justify-end gap-2 border-t border-border pt-3">
           <button type="button" onClick={onClose} disabled={sending} className="rounded-xl border border-border px-4 py-2 text-sm font-medium hover:bg-muted disabled:opacity-50">
