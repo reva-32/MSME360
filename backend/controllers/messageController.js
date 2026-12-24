@@ -74,12 +74,17 @@ function normalizeWhatsAppRecipient(value) {
 exports.sendReply = async (req, res) => {
   const { eventId, message } = req.body || {};
   const text = String(message || '').trim();
+  const attachments = Array.isArray(req.files) ? req.files : [];
 
   if (!eventId || !text) {
     return res.status(400).json({ error: 'Missing eventId or message content.' });
   }
   if (text.length > MAX_REPLY_LENGTH) {
     return res.status(400).json({ error: `Replies are limited to ${MAX_REPLY_LENGTH} characters.` });
+  }
+  const totalAttachmentBytes = attachments.reduce((total, file) => total + Number(file.size || 0), 0);
+  if (totalAttachmentBytes > 18 * 1024 * 1024) {
+    return res.status(413).json({ error: 'Combined attachments must be 18 MB or smaller.' });
   }
 
   try {
@@ -93,6 +98,9 @@ exports.sendReply = async (req, res) => {
     }
 
     const provider = providerFromEvent(originalEvent);
+    if (attachments.length && provider !== 'gmail') {
+      return res.status(400).json({ error: 'File attachments are currently supported for Gmail replies only.' });
+    }
     if (!provider) {
       return res.status(400).json({ error: 'This message has no supported channel to reply through.' });
     }
@@ -112,7 +120,7 @@ exports.sendReply = async (req, res) => {
       if (!recipient) return res.status(400).json({ error: 'This email has no reply address.' });
 
       try {
-        const sent = await sendGmailReply({ User, user, event: originalEvent, text });
+        const sent = await sendGmailReply({ User, user, event: originalEvent, text, attachments });
         providerMessageId = sent.providerMessageId;
         threadId = sent.threadId || threadId;
       } catch (err) {

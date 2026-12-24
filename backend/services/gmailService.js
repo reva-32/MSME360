@@ -1,6 +1,6 @@
 'use strict';
 
-const User = require('../models/User');
+const User = require('../models/user');
 const { parseGmailMessage } = require('./gmailClient');
 
 // Loaded lazily so importing this module (and running sync unit tests with

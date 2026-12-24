@@ -1,4 +1,5 @@
 const express = require('express');
+const multer = require('multer');
 const router = express.Router();
 const messageController = require('../controllers/messageController');
 const { authMiddleware } = require('../middleware/auth');
@@ -14,6 +15,16 @@ const replyLimiter = createRateLimiter({
 router.use(authMiddleware);
 
 router.get('/conversations', messageController.conversations);
-router.post('/reply', replyLimiter, messageController.sendReply);
+const attachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { files: 5, fileSize: 10 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    const allowed = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt']);
+    const extension = require('path').extname(file.originalname || '').toLowerCase();
+    if (!allowed.has(extension)) return callback(new Error('Unsupported attachment type.'));
+    callback(null, true);
+  },
+});
+router.post('/reply', replyLimiter, attachmentUpload.array('attachments', 5), messageController.sendReply);
 
 module.exports = router;

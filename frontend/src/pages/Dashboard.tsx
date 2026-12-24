@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFormFetch } from "@/lib/api";
 import { AppLayout } from "@/components/AppLayout";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -109,13 +109,37 @@ const Dashboard = () => {
 
   const pendingCount = requests.length;
 
-  async function sendReply(eventId: string, text: string) {
+  async function sendReply(eventId: string, text: string, files: File[] = [], draftInfo: any = null) {
     setSendingId(eventId);
     try {
-      const { error } = await apiFetch<{ success: boolean }>("/messages/reply", {
-        method: "POST",
-        body: JSON.stringify({ eventId, message: text }),
-      });
+      let error: string | null = null;
+      if (draftInfo?.draftId && files.length === 0) {
+        // Use the versioned draft lifecycle so approval, delivery and audit
+        // status stay consistent instead of sending around the saved draft.
+        ({ error } = await apiFetch<{ success: boolean }>(`/drafts/${draftInfo.draftId}/approve`, {
+          method: "POST",
+          body: JSON.stringify({ version: draftInfo.draftVersion, finalText: text }),
+        }));
+      } else if (files.length > 0) {
+        const formData = new FormData();
+        formData.append("eventId", eventId);
+        formData.append("message", text);
+        files.forEach((file) => formData.append("attachments", file));
+        ({ error } = await apiFormFetch<{ success: boolean }>("/messages/reply", formData));
+        if (!error && draftInfo?.draftId) {
+          // The manual attachment send path has delivered the reply outside
+          // the draft delivery service; close the stale draft audit record.
+          await apiFetch(`/drafts/${draftInfo.draftId}/reject`, {
+            method: "POST",
+            body: JSON.stringify({ version: draftInfo.draftVersion, note: "Reply sent with file attachment." }),
+          });
+        }
+      } else {
+        ({ error } = await apiFetch<{ success: boolean }>("/messages/reply", {
+          method: "POST",
+          body: JSON.stringify({ eventId, message: text }),
+        }));
+      }
       if (error) {
         toast.error(error);
         throw new Error(error);
@@ -216,10 +240,14 @@ const Dashboard = () => {
   }, [events]);
 
   useEffect(() => {
+    let initialLoad = true;
     async function loadData() {
       try {
-        setLoading(true);
-        const { data, error } = await apiFetch<any[]>("/events?limit=200");
+        if (initialLoad) setLoading(true);
+        const [{ data, error }, { data: draftResponse, error: draftError }] = await Promise.all([
+          apiFetch<any[]>("/events?limit=200"),
+          apiFetch<{ data: any[] }>("/drafts?status=ready&limit=100"),
+        ]);
 
         if (error) {
           console.warn("⚠️ Dashboard partial load error:", error);
@@ -229,23 +257,34 @@ const Dashboard = () => {
 
         if (data && Array.isArray(data)) {
           setEvents(data);
+          if (draftError) console.warn("Dashboard draft load warning:", draftError);
+          const drafts = Array.isArray(draftResponse?.data) ? draftResponse.data : [];
+          const draftsByEvent = new Map(drafts.map((draft: any) => [String(draft.eventId), draft]));
 
           const msgs = data
             .filter(
               (d: any) =>
-                d.type === "CUSTOMER_MSG" &&
+                ["CUSTOMER_MSG", "message_received"].includes(String(d.type || "")) &&
                 String(d.status || "PENDING").toUpperCase() === "PENDING" &&
                 d.content?.direction !== "outbound",
             )
-            .map((d: any) => ({
-              id: d._id,
-              name: d.content?.name || "Customer",
-              platform: (d.content?.platform || "WhatsApp") as Platform,
-              time: d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "Recent",
-              initials: (d.content?.name || "CC").substring(0, 2).toUpperCase(),
-              message: d.content?.message || d.content?.text || "New message received",
-              aiDraft: d.content?.aiDraft || "",
-            }));
+            .map((d: any) => {
+              const draft: any = draftsByEvent.get(String(d._id));
+              const analysis = draft?.analysis || null;
+              return {
+                id: d._id,
+                name: d.content?.name || d.content?.sender || "Customer",
+                platform: (d.content?.platform === "gmail" ? "Email" : d.content?.platform || "WhatsApp") as Platform,
+                time: d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "Recent",
+                initials: (d.content?.name || d.content?.sender || "CC").substring(0, 2).toUpperCase(),
+                message: d.content?.message || d.content?.text || "New message received",
+                aiDraft: d.content?.aiDraft || draft?.finalText || draft?.aiText || "",
+                aiSummary: analysis?.summary || d.content?.summary || "",
+                aiAnalysis: analysis,
+                draftId: draft?._id || null,
+                draftVersion: draft?.version || null,
+              };
+            });
           setRequests(msgs);
 
           const today = startOfDay(new Date());
@@ -267,9 +306,12 @@ const Dashboard = () => {
         console.error("🔥 Dashboard crash prevented:", err);
       } finally {
         setLoading(false);
+        initialLoad = false;
       }
     }
     loadData();
+    const refreshTimer = window.setInterval(loadData, 20000);
+    return () => window.clearInterval(refreshTimer);
   }, []);
 
   const user = getStoredUser();
@@ -524,6 +566,33 @@ const Dashboard = () => {
                               &ldquo;{req.message}&rdquo;
                             </p>
 
+                            {req.aiSummary ? (
+                              <div className="mt-3 rounded-lg border border-border/70 bg-muted/30 p-3">
+                                <div className="flex items-center gap-1.5 mb-1">
+                                  <Sparkles className="h-3 w-3 text-primary" />
+                                  <span className="text-[10px] font-semibold uppercase tracking-wide text-primary">AI summary</span>
+                                  {req.aiAnalysis?.confidence != null ? (
+                                    <span className="ml-auto text-[10px] text-muted-foreground">
+                                      {Math.round(req.aiAnalysis.confidence * 100)}% confidence
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <p className="text-xs text-foreground/80 leading-relaxed">{req.aiSummary}</p>
+                                {Array.isArray(req.aiAnalysis?.products) && req.aiAnalysis.products.length > 0 ? (
+                                  <p className="text-[11px] text-muted-foreground mt-2">
+                                    Extracted: {req.aiAnalysis.products.map((product: any) =>
+                                      `${product.quantity == null ? "Qty ?" : product.quantity} × ${product.name}`
+                                    ).join(", ")}
+                                  </p>
+                                ) : null}
+                                {req.aiAnalysis?.needs_attention ? (
+                                  <p className="text-[11px] text-amber-700 mt-2">
+                                    Owner review needed: {req.aiAnalysis.attention_reason || "Some details are uncertain."}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ) : null}
+
                             <div className="mt-3 p-3 rounded-xl bg-primary/[0.06] border border-primary/10">
                               <div className="flex items-center gap-1.5 mb-1.5">
                                 <Sparkles className="h-3.5 w-3.5 text-primary" />
@@ -569,7 +638,7 @@ const Dashboard = () => {
                                 toast.error("No AI draft is available yet. Edit the reply to write one.");
                                 return;
                               }
-                              sendReply(req.id, draft).catch(() => {});
+                              sendReply(req.id, draft, [], req).catch(() => {});
                             }}
                           >
                             {sendingId === req.id ? (
@@ -726,7 +795,7 @@ const Dashboard = () => {
           platform={editModal.request.platform}
           customerName={editModal.request.name}
           initialDraft={editModal.request.aiDraft}
-          onSend={(text) => sendReply(editModal.request.id, text)}
+          onSend={(text, files) => sendReply(editModal.request.id, text, files, editModal.request)}
         />
       )}
     </AppLayout>

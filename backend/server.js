@@ -53,6 +53,23 @@ const messageRoutes = require('./routes/messages');
 console.log('   - Message routes ready');
 const integrationRoutes = require('./routes/integrations');
 console.log('   - Integration routes ready');
+const draftRoutes = require('./routes/drafts');
+console.log('   - Draft routes ready');
+const jobWorker = require('./services/jobWorker');
+const gmailScheduler = require('./services/gmailScheduler');
+const replyDraftService = require('./services/replyDraftService');
+
+// AI drafting runs as a durable background job, never inside Gmail's webhook request.
+jobWorker.registerHandler('ai_reply_draft', async (payload) => {
+  if (!payload || !payload.tenantId || !payload.eventId) {
+    throw new Error('ai_reply_draft job requires tenantId and eventId.');
+  }
+  return replyDraftService.generateReplyDraft({
+    userId: payload.tenantId,
+    eventId: payload.eventId,
+    actor: 'MSME-360 Gmail AI agent',
+  });
+});
 
 
 const app  = express();
@@ -108,6 +125,7 @@ app.use('/api/search',    searchRoutes);    // POST /api/search
 app.use('/api',           entitiesRoutes);  // GET/POST /api/vendors, /customers, /inventory
 app.use('/api/webhook',   webhookRoutes);   // Webhook (Meta)
 app.use('/api/messages',  messageRoutes);   // Outgoing Replies
+app.use('/api/drafts',    draftRoutes);     // AI reply draft lifecycle (list/edit/approve/reject/retry)
 app.use('/api/integrations', integrationRoutes); // Channel connections (OAuth/manual)
 
 
@@ -180,8 +198,21 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log('📡 Connecting to MongoDB Atlas...');
   mongoose
     .connect(process.env.MONGO_URI)
-    .then(() => {
+    .then(async () => {
       console.log('✅ MongoDB connected successfully');
+      // Start durable background processing only after MongoDB is ready.
+      try {
+        await jobWorker.start();
+        console.log('✅ Background job worker started');
+      } catch (workerErr) {
+        console.error('❌ Background job worker failed to start:', workerErr.message);
+      }
+      try {
+        await gmailScheduler.start();
+        console.log('✅ Gmail auto-sync scheduler started (5-minute polling + watch renewal)');
+      } catch (schedulerErr) {
+        console.error('❌ Gmail scheduler failed to start:', schedulerErr.message);
+      }
     })
     .catch((err) => {
       console.error('❌ MongoDB connection failed:', err.message);
