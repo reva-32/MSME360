@@ -74,6 +74,7 @@ function normalizeWhatsAppRecipient(value) {
 exports.sendReply = async (req, res) => {
   const { eventId, message } = req.body || {};
   const text = String(message || '').trim();
+  const attachments = Array.isArray(req.files) ? req.files : [];
 
   if (!eventId || !text) {
     return res.status(400).json({ error: 'Missing eventId or message content.' });
@@ -93,6 +94,9 @@ exports.sendReply = async (req, res) => {
     }
 
     const provider = providerFromEvent(originalEvent);
+    if (attachments.length && provider !== 'gmail') {
+      return res.status(400).json({ error: 'File attachments are currently supported for Gmail replies only.' });
+    }
     if (!provider) {
       return res.status(400).json({ error: 'This message has no supported channel to reply through.' });
     }
@@ -112,7 +116,7 @@ exports.sendReply = async (req, res) => {
       if (!recipient) return res.status(400).json({ error: 'This email has no reply address.' });
 
       try {
-        const sent = await sendGmailReply({ User, user, event: originalEvent, text });
+        const sent = await sendGmailReply({ User, user, event: originalEvent, text, attachments });
         providerMessageId = sent.providerMessageId;
         threadId = sent.threadId || threadId;
       } catch (err) {
