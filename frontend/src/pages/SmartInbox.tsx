@@ -26,7 +26,7 @@ import {
   Clock3,
   CircleAlert,
 } from "lucide-react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, apiFormFetch } from "@/lib/api";
 import { toast } from "sonner";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -172,6 +172,7 @@ const SmartInbox = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | Provider>("all");
   const [replyText, setReplyText] = useState("");
+  const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const [isSending, setIsSending] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
@@ -268,10 +269,24 @@ const SmartInbox = () => {
     if (!selected || !replyTarget || !replyText.trim()) return;
 
     setIsSending(true);
-    const { error } = await apiFetch("/messages/reply", {
-      method: "POST",
-      body: JSON.stringify({ eventId: replyTarget._id, message: replyText.trim() }),
-    });
+    let error: string | null = null;
+    if (replyFiles.length > 0) {
+      if (selected.provider !== "gmail") {
+        toast.error("File attachments are currently supported for Gmail replies only.");
+        setIsSending(false);
+        return;
+      }
+      const formData = new FormData();
+      formData.append("eventId", replyTarget._id);
+      formData.append("message", replyText.trim());
+      replyFiles.forEach((file) => formData.append("attachments", file));
+      ({ error } = await apiFormFetch("/messages/reply", formData));
+    } else {
+      ({ error } = await apiFetch("/messages/reply", {
+        method: "POST",
+        body: JSON.stringify({ eventId: replyTarget._id, message: replyText.trim() }),
+      }));
+    }
     setIsSending(false);
 
     if (error) {
@@ -280,6 +295,7 @@ const SmartInbox = () => {
     }
     toast.success(`Reply sent via ${channelLabel(selected.provider)}.`);
     setReplyText("");
+    setReplyFiles([]);
     loadConversations(selected.id);
   };
 
@@ -616,6 +632,25 @@ const SmartInbox = () => {
                         <Link to="/integrations" className="ml-auto underline font-medium">Fix</Link>
                       </div>
                     )}
+                    {selected.provider === "gmail" ? (
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <label htmlFor="inbox-reply-files" className="text-[11px] font-medium text-muted-foreground">
+                          Attach documents
+                        </label>
+                        <input
+                          id="inbox-reply-files"
+                          type="file"
+                          multiple
+                          accept=".pdf,.png,.jpg,.jpeg,.doc,.docx,.xls,.xlsx,.csv,.txt"
+                          onChange={(event) => setReplyFiles(Array.from(event.target.files || []).slice(0, 5))}
+                          disabled={isSending || !channelConnected}
+                          className="max-w-full text-[11px] text-muted-foreground file:mr-2 file:rounded-md file:border-0 file:bg-muted file:px-2 file:py-1 file:text-[10px]"
+                        />
+                        {replyFiles.length > 0 ? (
+                          <span className="text-[10px] text-muted-foreground">{replyFiles.map((file) => file.name).join(", ")}</span>
+                        ) : null}
+                      </div>
+                    ) : null}
                     <div className="flex items-end gap-2">
                       <Textarea
                         value={replyText}
