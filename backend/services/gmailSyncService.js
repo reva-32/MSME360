@@ -72,6 +72,34 @@ function normalizePriority(priority) {
   return null;
 }
 
+/**
+ * Queue AI reply drafting only after the canonical inbound event is persisted.
+ * The lazy worker import avoids the gmailSyncService <-> jobWorker cycle.
+ */
+async function enqueueReplyDraft(deps, tenantId, messageId) {
+  // Unit tests inject fake models; they should exercise sync persistence
+  // without reaching the production Mongo-backed job queue.
+  if (deps.DecisionEvent !== DecisionEvent || mongoose.connection.readyState !== 1) {
+    return null;
+  }
+
+  const event = await deps.DecisionEvent.findOne({
+    userId: tenantId,
+    'content.gmailMessageId': String(messageId),
+  }).select('_id');
+
+  if (!event?._id) return null;
+
+  const worker = deps.jobWorker || require('./jobWorker');
+  const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
+  return worker.enqueueJob({
+    type: 'ai_reply_draft',
+    payload: { tenantId: String(tenantId), eventId: String(event._id) },
+    dedupeKey: `ai_reply_draft:${tenantId}:${event._id}:${bucket}`,
+    runAt: new Date(),
+  });
+}
+
 function extractRecordMessages(record) {
   // Shape produced by gmailService.listHistory().
   if (Array.isArray(record.messages)) {
