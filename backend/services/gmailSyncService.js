@@ -18,7 +18,7 @@
  *    and DecisionEvent has a unique (userId, content.gmailMessageId) index.
  */
 
-const User = require('../models/User');
+const User = require('../models/user');
 const Message = require('../models/Message');
 const DecisionEvent = require('../models/DecisionEvent');
 const Draft = require('../models/Draft');
