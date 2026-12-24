@@ -18,6 +18,7 @@ const mongoose = require('mongoose');
 const connectDB = require('../config/db');
 const jobWorker = require('../services/jobWorker');
 const gmailScheduler = require('../services/gmailScheduler');
+const registerJobHandlers = require('../services/registerJobHandlers');
 
 async function drainDueJobs(limit = 100) {
   let processed = 0;
@@ -31,6 +32,7 @@ async function drainDueJobs(limit = 100) {
 
 async function main() {
   await connectDB();
+  registerJobHandlers(jobWorker);
 
   const action = (process.argv[2] || 'all').toLowerCase();
   const shouldEnqueue = action === 'poll' || action === 'renew' || action === 'all';
