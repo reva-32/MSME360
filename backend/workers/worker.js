@@ -16,9 +16,11 @@ require('dotenv').config();
 const connectDB = require('../config/db');
 const jobWorker = require('../services/jobWorker');
 const gmailScheduler = require('../services/gmailScheduler');
+const registerJobHandlers = require('../services/registerJobHandlers');
 
 async function main() {
   await connectDB();
+  registerJobHandlers(jobWorker);
 
   const stopScheduler = await gmailScheduler.start();
   await jobWorker.start();
