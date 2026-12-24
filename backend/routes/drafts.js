@@ -80,7 +80,7 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
   router.get('/', authMiddleware, async (req, res) => {
     try {
       const drafts = await service.listDrafts({
-        userId: req.user.id,
+        userId: req.userId,
         status: req.query.status,
         conversationId: req.query.conversationId,
         eventId: req.query.eventId,
@@ -101,7 +101,7 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const patch = {
-        userId: req.user.id,
+        userId: req.userId,
         id: req.params.id,
         version: getVersionFromRequest(req),
         aiText: body.aiText,
@@ -111,7 +111,7 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
         status: body.status,
         toStatus: body.toStatus,
         note: body.note ?? body.reason,
-        actor: req.user.email || String(req.user.id),
+        actor: req.userEmail || String(req.userId),
       };
       for (const key of ['aiText', 'finalText', 'lastError', 'providerMessageId']) {
         if (!Object.prototype.hasOwnProperty.call(body, key)) delete patch[key];
@@ -132,10 +132,10 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const params = {
-        userId: req.user.id,
+        userId: req.userId,
         id: req.params.id,
         version: getVersionFromRequest(req),
-        actor: req.user.email || String(req.user.id),
+        actor: req.userEmail || String(req.userId),
         note: body.note ?? body.reason,
       };
       if (Object.prototype.hasOwnProperty.call(body, 'finalText')) params.finalText = body.finalText;
@@ -148,9 +148,9 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
       let result;
       try {
         result = await delivery.deliverApprovedDraft({
-          userId: req.user.id,
+          userId: req.userId,
           draftId: req.params.id,
-          actor: req.user.email || String(req.user.id),
+          actor: req.userEmail || String(req.userId),
           note: params.note,
         });
       } catch (err) {
@@ -158,7 +158,7 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
         // draft state when available so clients can refresh.
         if (err && !err.draft) {
           try {
-            err.draft = await service.getDraft({ userId: req.user.id, id: req.params.id });
+            err.draft = await service.getDraft({ userId: req.userId, id: req.params.id });
           } catch (_) {
             // Ignore secondary lookup failures.
           }
@@ -176,10 +176,10 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const draft = await service.rejectDraft({
-        userId: req.user.id,
+        userId: req.userId,
         id: req.params.id,
         version: getVersionFromRequest(req),
-        actor: req.user.email || String(req.user.id),
+        actor: req.userEmail || String(req.userId),
         note: body.note ?? body.reason,
       });
       return res.status(200).json({ success: true, data: draft });
@@ -193,10 +193,10 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
     try {
       const body = req.body && typeof req.body === 'object' ? req.body : {};
       const params = {
-        userId: req.user.id,
+        userId: req.userId,
         id: req.params.id,
         version: getVersionFromRequest(req),
-        actor: req.user.email || String(req.user.id),
+        actor: req.userEmail || String(req.userId),
         note: body.note ?? body.reason,
         targetStatus: body.targetStatus,
       };
@@ -207,10 +207,10 @@ function createDraftsRouter(service = defaultDraftService, authMiddleware = prot
         // Delivery-aware retry: reconciles any uncertain previous send before
         // deciding whether a resend is safe.
         const result = await delivery.retryDraftDelivery({
-          userId: req.user.id,
+          userId: req.userId,
           draftId: req.params.id,
           version: getVersionFromRequest(req),
-          actor: req.user.email || String(req.user.id),
+          actor: req.userEmail || String(req.userId),
           note: params.note,
           confirmNotSent: body.confirmNotSent === true || body.forceRetry === true,
         });
