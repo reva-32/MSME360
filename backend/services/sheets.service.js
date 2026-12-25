@@ -1,4 +1,5 @@
 const { google } = require('googleapis');
+const { normalizePrivateKey } = require('./googleKey');
 
 // Build the service-account auth lazily. If Sheets credentials are absent the
 // rest of the API (auth, inbox, OCR…) must still boot normally.
