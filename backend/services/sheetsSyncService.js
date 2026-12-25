@@ -79,12 +79,14 @@ function checkSyncDirection(baseline, mongoHash, sheetHash, direction) {
     const error = new Error('Google Sheets has unsynced edits. Pull from Sheets first; pushing now would overwrite them.');
     error.code = 'SHEETS_PULL_REQUIRED';
     error.status = 409;
+    error.nonRetryable = true;
     throw error;
   }
   if (direction === 'pull' && mongoChanged) {
     const error = new Error('MongoDB inventory has unsynced edits. Push to Sheets first; pulling now would overwrite them.');
     error.code = 'MONGO_PUSH_REQUIRED';
     error.status = 409;
+    error.nonRetryable = true;
     throw error;
   }
 }
