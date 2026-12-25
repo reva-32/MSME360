@@ -38,6 +38,10 @@ jobs:
         run: npm test
         working-directory: backend
 
+      - name: Verify order workflow and Google key helpers
+        run: node --test tests/orderWorkflow.test.js tests/googleKey.test.js
+        working-directory: backend
+
       - name: Install frontend dependencies
         run: npm ci
         working-directory: frontend
