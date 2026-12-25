@@ -46,6 +46,9 @@ const UserSchema = new mongoose.Schema({
   googleTokenExpiry:    { type: Number, default: null },
   googleEmail:          { type: String, default: null },
   lastGmailHistoryId:   { type: String, default: null }, // Tracks last processed historyId
+  gmailWatchExpiration: { type: Date, default: null },
+  gmailReconnectRequired: { type: Boolean, default: false },
+  gmailAuthError: { type: String, default: null },
 
 }, { timestamps: true });
 
