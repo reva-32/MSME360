@@ -76,6 +76,8 @@ const PurchaseRequestSchema = new mongoose.Schema(
           enum: ['proposed', 'approved', 'received', 'cancelled'],
           required: true,
         },
+        fromStatus: { type: String, default: null },
+        toStatus: { type: String, default: null },
         changedBy: { type: String, trim: true },
         note: { type: String, trim: true },
         at: { type: Date, default: Date.now },
@@ -101,6 +103,10 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
   }
   const oldStatus = this.status;
   if (oldStatus === newStatus) return this;
+  const allowed = { proposed: ['approved', 'cancelled'], approved: ['received', 'cancelled'] };
+  if (!allowed[oldStatus]?.includes(newStatus)) {
+    throw new Error(`Invalid purchase request transition: ${oldStatus} → ${newStatus}`);
+  }
 
   const historyEntry = {
     action: newStatus,
@@ -125,7 +131,7 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
 /** Static: list requests for a tenant with optional status filter. */
 PurchaseRequestSchema.statics.listByTenant = async function (userId, status) {
   const filter = status ? { userId, status } : { userId };
-  return this.find(filter).sort({ proposedAt: -1 });
+  return this.find(filter).sort({ createdAt: -1 });
 };
 
 /** Static: find one open request per vendorItem (proposed or approved). */
