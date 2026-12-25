@@ -295,9 +295,10 @@ async function updateTrackingRecord(Model, id, tenantId, field, body, changedBy)
   const record = await Model.findOne({ _id: id, userId: tenantId });
   if (!record) return { missing: true };
   const current = record[field] || {};
-  const nextStatus = tracking.status || current.status || 'not_shipped';
-  const statusChanged = nextStatus !== (current.status || 'not_shipped');
-  record[field] = { ...current.toObject?.() || current, ...tracking, updatedAt: new Date(), events: current.events || [] };
+  const currentValue = current && typeof current.toObject === 'function' ? current.toObject() : (current || {});
+  const nextStatus = tracking.status || currentValue.status || 'not_shipped';
+  const statusChanged = nextStatus !== (currentValue.status || 'not_shipped');
+  record[field] = { ...currentValue, ...tracking, updatedAt: new Date(), events: currentValue.events || [] };
   if (statusChanged || body.note) {
     record[field].events.push({
       status: nextStatus,
