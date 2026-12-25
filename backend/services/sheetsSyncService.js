@@ -72,6 +72,7 @@ function checkSyncDirection(baseline, mongoHash, sheetHash, direction) {
     const error = new Error('Both MongoDB inventory and Google Sheets changed since the last sync. Review the two copies and choose which one to reconcile before syncing.');
     error.code = 'SHEETS_SYNC_CONFLICT';
     error.status = 409;
+    error.nonRetryable = true;
     throw error;
   }
   if (direction === 'push' && sheetChanged) {
