@@ -32,6 +32,9 @@ const PurchaseRequestSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Customer order that caused this replenishment request, when applicable.
+    orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null, index: true },
+
     // The Inventory record that will receive the stock once approved/received.
     inventoryId: {
       type: mongoose.Schema.Types.ObjectId,
