@@ -1,166 +1,127 @@
 'use strict';
 
 /**
- * Phase 7 & 8: Finance API Contract Tests
+ * Finance API contract tests.
  *
- * These tests verify the API contract shape, authentication, error formats,
- * and idempotency behaviour.  All teammate-owned business logic endpoints
- * return 501 – the tests assert the correct 501 response and error payload.
- *
- * Run with:  node --test backend/tests/financeContract.test.js
+ * The finance endpoints are intentionally contract stubs until their owning
+ * feature work is implemented. These tests mount the router in-process so CI
+ * does not depend on a separately running API or MongoDB.
  */
 
-const http = require('node:http');
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'finance-contract-test-secret';
 
-function makeRequest(opts) {
+const http = require('node:http');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const financeRoutes = require('../routes/finance');
+
+function makeRequest(port, method, path, token = null, body = null) {
   return new Promise((resolve, reject) => {
-    const req = http.request(opts, (res) => {
-      let body = '';
-      res.on('data', (chunk) => (body += chunk));
+    const payload = body === null ? null : JSON.stringify(body);
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (payload !== null) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    const req = http.request({
+      hostname: '127.0.0.1',
+      port,
+      path,
+      method,
+      headers,
+    }, (res) => {
+      let responseBody = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { responseBody += chunk; });
       res.on('end', () => {
-        resolve({
-          statusCode: res.statusCode,
-          headers: res.headers,
-          body: JSON.parse(body),
-        });
+        let parsed = {};
+        try {
+          parsed = responseBody ? JSON.parse(responseBody) : {};
+        } catch (_) {
+          return reject(new Error(`Expected JSON response for ${method} ${path}; got: ${responseBody.slice(0, 200)}`));
+        }
+        resolve({ statusCode: res.statusCode, body: parsed });
       });
     });
     req.on('error', reject);
-    req.end();
+    req.end(payload);
   });
-}
-
-// Helper to build test options WITH auth header
-function buildOptionsWithAuth(method, path, body = null) {
-  const token = globalThis.__testToken || 'test-jwt-token';
-  const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const opts = {
-    hostname: 'localhost',
-    port: 5001,
-    path,
-    method,
-    headers,
-  };
-
-  if (body !== null) {
-    opts.body = JSON.stringify(body);
-    opts.headers['Content-Length'] = Buffer.byteLength(JSON.stringify(body));
-  }
-
-  return opts;
-}
-
-// Helper to build test options WITHOUT auth header (for unauth tests)
-function buildOptionsNoAuth(method, path, body = null) {
-  const headers = { 'Content-Type': 'application/json' };
-
-  const opts = {
-    hostname: 'localhost',
-    port: 5001,
-    path,
-    method,
-    headers,
-  };
-
-  if (body !== null) {
-    opts.body = JSON.stringify(body);
-    opts.headers['Content-Length'] = Buffer.byteLength(JSON.stringify(body));
-  }
-
-  return opts;
 }
 
 async function runTests() {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/finance', financeRoutes);
+  app.use('/api/finance', (_req, res) => res.status(404).json({
+    error: 'Not found',
+    code: 'NOT_FOUND',
+  }));
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve, reject) => {
+    server.once('listening', resolve);
+    server.once('error', reject);
+  });
+
   let passed = 0;
   let failed = 0;
-
-  function assert(condition, msg) {
-    if (condition) {
-      passed += 1;
-    } else {
+  function assert(condition, message) {
+    if (condition) passed += 1;
+    else {
       failed += 1;
-      console.error('FAIL:', msg);
+      process.stderr.write(`FAIL: ${message}\\n`);
     }
   }
 
-  // ---- 1. Authentication test: unauthenticated requests get 401 ----
-  console.log('\n--- Authentication tests ---');
+  try {
+    const port = server.address().port;
+    const token = jwt.sign({ id: 'finance-test-tenant' }, process.env.JWT_SECRET, {
+      expiresIn: '5m',
+    });
 
-  const unauthRes = await makeRequest(buildOptionsNoAuth('GET', '/api/finance/summary'));
-  assert(unauthRes.statusCode === 401, 'Unauthenticated summary should return 401');
-  assert(unauthRes.body.error && unauthRes.body.code, 'Error response should have error/code');
+    const unauthenticated = await makeRequest(port, 'GET', '/api/finance/summary');
+    assert(unauthenticated.statusCode === 401, 'Unauthenticated requests must return 401');
 
-  // ---- 2. 501 Not Implemented for teammate-owned endpoints ----
-  console.log('\n--- 501 Not Implemented tests ---');
+    const endpoints = [
+      { path: '/api/finance/billable-orders', method: 'GET' },
+      { path: '/api/finance/payables', method: 'GET' },
+      { path: '/api/finance/invoices', method: 'GET' },
+      { path: '/api/finance/invoices/test-id', method: 'GET' },
+      { path: '/api/finance/invoices/test-id/pdf', method: 'GET' },
+      { path: '/api/finance/invoices/test-id/status', method: 'PATCH' },
+      { path: '/api/finance/invoices/test-id/send', method: 'POST' },
+      { path: '/api/finance/payments', method: 'GET' },
+      { path: '/api/finance/payments', method: 'POST' },
+      { path: '/api/finance/summary', method: 'GET' },
+      { path: '/api/finance/invoices', method: 'POST' },
+    ];
 
-  const endpoints = [
-    { path: '/api/finance/billable-orders', method: 'GET' },
-    { path: '/api/finance/payables', method: 'GET' },
-    { path: '/api/finance/invoices', method: 'GET' },
-    { path: '/api/finance/invoices/:id', method: 'GET' },
-    { path: '/api/finance/invoices/:id/pdf', method: 'GET' },
-    { path: '/api/finance/invoices/:id/status', method: 'PATCH' },
-    { path: '/api/finance/invoices/:id/send', method: 'POST' },
-    { path: '/api/finance/payments', method: 'GET' },
-    { path: '/api/finance/payments', method: 'POST' },
-    { path: '/api/finance/summary', method: 'GET' },
-  ];
-
-  for (const ep of endpoints) {
-    const opts = buildOptionsWithAuth(ep.method, ep.path);
-    const res = await makeRequest(opts);
-    const is501 = res.statusCode === 501;
-    assert(is501, `${ep.method} ${ep.path} should return 501, got ${res.statusCode}`);
-    if (is501) {
-      assert(res.body.error === 'Not implemented', 'Body error should be "Not implemented"');
-      assert(res.body.code === 'NOT_IMPLEMENTED', 'Body code should be "NOT_IMPLEMENTED"');
+    for (const endpoint of endpoints) {
+      const result = await makeRequest(port, endpoint.method, endpoint.path, token, {});
+      assert(
+        result.statusCode === 501,
+        `${endpoint.method} ${endpoint.path} should return 501, got ${result.statusCode}`
+      );
+      assert(
+        result.body.error === 'Not implemented' && result.body.code === 'NOT_IMPLEMENTED',
+        `${endpoint.method} ${endpoint.path} should use the standard NOT_IMPLEMENTED error payload`
+      );
     }
-  }
 
-  // ---- 3. Idempotency key test (POST /invoices with duplicate key) ----
-  console.log('\n--- Idempotency tests ---');
+    const missing = await makeRequest(port, 'GET', '/api/finance/nonexistent', token);
+    assert(missing.statusCode === 404, 'Unknown finance routes must return 404');
+    assert(missing.body.error && missing.body.code, 'Unknown-route errors must use the standard error shape');
 
-  const idemOpts = buildOptionsWithAuth('POST', '/api/finance/invoices', {
-    idempotencyKey: 'test-key-1',
-    orderId: 'order_001',
-    lineItems: [{ description: 'Test', quantity: 1, unitPrice: 100 }],
-  });
-  const idemRes1 = await makeRequest(idemOpts);
-  const idemOpts2 = buildOptionsWithAuth('POST', '/api/finance/invoices', {
-    idempotencyKey: 'test-key-1', // duplicate
-    orderId: 'order_001',
-    lineItems: [{ description: 'Test', quantity: 1, unitPrice: 100 }],
-  });
-  const idemRes2 = await makeRequest(idemOpts2);
-  assert(idemRes1.statusCode === 201 || idemRes1.statusCode === 409,
-    'First invoice create should be 201 or 409');
-  assert(idemRes2.statusCode === 409, 'Duplicate idempotency key should return 409');
-  assert(idemRes2.body.error && idemRes2.body.code,
-    'Error response should have error/code');
-
-  // ---- 4. Error format standardisation test ----
-  console.log('\n--- Error format tests ---');
-
-  const errOpts = buildOptionsWithAuth('GET', '/api/finance/nonexistent');
-  const errRes = await makeRequest(errOpts);
-  assert(errRes.statusCode === 404 || errRes.statusCode === 500,
-    'Non-existent route should return 404 or 500');
-  assert(errRes.body.error !== undefined, 'Error body should have "error" field');
-  assert(errRes.body.code !== undefined, 'Error body should have "code" field');
-
-  // ---- Summary ----
-  console.log(`\n${'='.repeat(40)}`);
-  console.log(`Results: ${passed} passed, ${failed} failed`);
-  console.log(`${'='.repeat(40)}`);
-
-  if (failed > 0) {
-    process.exit(1);
+    process.stdout.write(`Finance contract tests: ${passed} passed, ${failed} failed\\n`);
+    if (failed > 0) process.exitCode = 1;
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 }
 
-runTests().catch((err) => {
-  console.error('Test runner error:', err);
-  process.exit(1);
+runTests().catch((error) => {
+  console.error('Finance contract test runner failed:', error);
+  process.exitCode = 1;
 });

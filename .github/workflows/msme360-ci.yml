@@ -23,7 +23,7 @@ jobs:
           node-version: '24'
 
       - name: Install backend dependencies
-        run: npm install
+        run: npm ci
         working-directory: backend
 
       - name: Check backend JavaScript syntax
@@ -31,7 +31,7 @@ jobs:
         working-directory: backend
 
       - name: Smoke-test critical service imports
-        run: node -e "require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Critical backend services loaded successfully')"
+        run: node -e "for (const route of ['auth', 'billing', 'finance', 'settings', 'ingest', 'search', 'entities', 'webhook', 'messages', 'drafts', 'integrations']) require('./routes/' + route); require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Production routes and critical services loaded successfully')"
         working-directory: backend
 
       - name: Run backend tests
@@ -39,7 +39,7 @@ jobs:
         working-directory: backend
 
       - name: Install frontend dependencies
-        run: npm install
+        run: npm ci
         working-directory: frontend
 
       - name: Build Vite frontend
@@ -47,3 +47,7 @@ jobs:
         working-directory: frontend
         env:
           VITE_API_URL: ''
+
+      - name: Run frontend tests
+        run: npm test
+        working-directory: frontend

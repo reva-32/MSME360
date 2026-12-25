@@ -148,7 +148,7 @@ exports.authCallback = async (req, res) => {
       await require('../services/jobWorker').enqueueJob({
         type: 'gmail_sync',
         payload: { tenantId: String(user._id), trigger: 'connected' },
-        dedupeKey: `gmail_sync:${user._id}:connected:${Date.now()}`,
+        dedupeKey: `gmail_sync:${user._id}`,
       });
     } catch (queueErr) {
       console.warn('⚠️ Initial Gmail sync could not be queued:', queueErr.message);

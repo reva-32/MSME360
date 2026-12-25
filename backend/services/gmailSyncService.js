@@ -305,13 +305,18 @@ async function createDecisionEvent(deps, tenantId, messageId, message, classific
       rfcMessageId: message.rfcMessageId || null,
       references: message.references || null,
     };
-    await deps.DecisionEvent.create({
-      userId: tenantId,
-      type: 'CUSTOMER_MSG',
-      content,
-      embedding: Array(384).fill(0),
-    });
-    return { duplicate: false };
+    try {
+      await deps.DecisionEvent.create({
+        userId: tenantId,
+        type: 'CUSTOMER_MSG',
+        content,
+        embedding: Array(384).fill(0),
+      });
+      return { duplicate: false };
+    } catch (error) {
+      if (error && error.code === 11000) return { duplicate: true };
+      throw error;
+    }
   }
 
   // Use the same canonical inbox ingestion path as Meta webhooks. It creates
@@ -482,7 +487,17 @@ let savedMessage;
 
   if (!filterDecision.filtered && !existingEvent) {
     try {
-      await createDecisionEvent(deps, tenantId, id, savedMessage || messageFields, classification, tenantDoc);
+      const eventResult = await createDecisionEvent(
+        deps,
+        tenantId,
+        id,
+        savedMessage || messageFields,
+        classification,
+        tenantDoc
+      );
+      if (eventResult?.duplicate) {
+        return { duplicate: true, messageId: id, filtered: false };
+      }
       await enqueueReplyDraft(deps, tenantId, id);
     } catch (err) {
       err.messageId = id;
@@ -683,33 +698,35 @@ async function syncGmailHistoryWithDeps(deps, tenant, newHistoryId, options = {}
 }
 
 async function markBounceForMessage({ tenantId, messageId, draftModel }) {
-  const Draft = draftModel || mongoose.model('Draft', require('../models/Draft').DraftSchema);
-  let draft = await Draft.findOne({
-    tenantId,
+  const DraftModel = draftModel || Draft;
+  if (!DraftModel || typeof DraftModel.findOne !== 'function') return false;
+
+  const draftFilter = {
+    userId: tenantId,
     $or: [
       { messageId },
-      { 'deliveryAttemptsLog': { $elemMatch: { deliveryKey: { $exists: true } } } },
+      { 'deliveryAttemptsLog.messageId': messageId },
     ],
-  }).lean();
-  if (!draft) {
-    // Try matching by searching all tenant drafts for the messageId.
-    const allDrafts = await Draft.find({ tenantId }).lean();
-    for (const d of allDrafts) {
-      const matchingAttempt = d.deliveryAttemptsLog?.find(
-        (a) => a.messageId === messageId
-      );
-      if (matchingAttempt) {
-        draft = d;
-        break;
-      }
-    }
-  }
+  };
+
+  let query = DraftModel.findOne(draftFilter);
+  if (query && typeof query.lean === 'function') query = query.lean();
+  const draft = await query;
   if (!draft) return false;
 
   const now_ = new Date();
   const dm = draft.deliveryMeta;
   const meta = dm && typeof dm === 'object'
-    ? { ...dm, state: 'failed', customerDelivered: false, readConfirmation: false, failedAt: now_.toISOString(), errorCode: 'BOUNCE_CONFIRMED', error: 'Bounce confirmed via inbound notification', bounce: true }
+    ? {
+        ...dm,
+        state: 'failed',
+        customerDelivered: false,
+        readConfirmation: false,
+        failedAt: now_.toISOString(),
+        errorCode: 'BOUNCE_CONFIRMED',
+        error: 'Bounce confirmed via inbound notification',
+        bounce: true,
+      }
     : {
         state: 'failed',
         customerDelivered: false,
@@ -719,16 +736,16 @@ async function markBounceForMessage({ tenantId, messageId, draftModel }) {
         error: 'Bounce confirmed via inbound notification',
         bounce: true,
       };
-  const setFields = {
-    status: 'failed',
-    lastAttemptAt: now_,
-    lastError: 'Bounce confirmed via inbound notification',
-    deliveryMeta: meta,
-  };
-  const updated = await Draft.updateOne(
-    { _id: draft._id, tenantId },
+
+  const update = await DraftModel.updateOne(
+    { _id: draft._id, userId: tenantId },
     {
-      $set: setFields,
+      $set: {
+        status: 'failed',
+        lastAttemptAt: now_,
+        lastError: 'Bounce confirmed via inbound notification',
+        deliveryMeta: meta,
+      },
       $push: {
         deliveryAttemptsLog: {
           attempt: (draft.deliveryAttemptsLog ? draft.deliveryAttemptsLog.length : 0) + 1,
@@ -745,7 +762,7 @@ async function markBounceForMessage({ tenantId, messageId, draftModel }) {
       },
     }
   );
-  return updated.modifiedCount === 1;
+  return Boolean(update && (update.modifiedCount === 1 || update.nModified === 1));
 }
 
 function createGmailSyncService(overrides = {}) {

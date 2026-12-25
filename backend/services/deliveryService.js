@@ -7,6 +7,18 @@ const defaultEventModel = require('../models/DecisionEvent');
 
 const CUSTOM_DELIVERY_HEADER = 'X-MSME360-Delivery-Key';
 const GMAIL_ACCEPTANCE = 'gmail_api_accepted';
+const RECONCILIATION_HEADERS = ['Message-ID', 'X-Google-Original-Message-ID', CUSTOM_DELIVERY_HEADER];
+
+class DeliveryServiceError extends Error {
+  constructor(message, code = 'DELIVERY_ERROR', statusCode = 500, details = {}) {
+    super(message);
+    this.name = 'DeliveryServiceError';
+    this.code = code;
+    this.statusCode = Number.isInteger(statusCode) ? statusCode : 500;
+    if (details && typeof details === 'object') Object.assign(this, details);
+    if (Error.captureStackTrace) Error.captureStackTrace(this, DeliveryServiceError);
+  }
+}
 
 /**
  * Phase 4: the single outbound-reply delivery service.
@@ -51,6 +63,63 @@ function hasOwn(obj, key) {
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !value._bsontype;
+}
+
+function isModelUsable(Model, explicitlyProvided = false) {
+  if (!Model) return false;
+  if (explicitlyProvided) return true;
+  return (
+    typeof Model.findOne === 'function' ||
+    typeof Model.findById === 'function' ||
+    typeof Model.create === 'function'
+  );
+}
+
+function isBounceMessage(message) {
+  if (!message || typeof message !== 'object') return false;
+
+  const headers = {};
+  for (const source of [message.headers, message.payload?.headers]) {
+    if (Array.isArray(source)) {
+      for (const entry of source) {
+        if (!entry || typeof entry.name !== 'string') continue;
+        headers[entry.name.toLowerCase()] = sanitizeHeaderValue(entry.value);
+      }
+    } else if (source && typeof source === 'object') {
+      for (const [name, value] of Object.entries(source)) {
+        headers[name.toLowerCase()] = sanitizeHeaderValue(value);
+      }
+    }
+  }
+
+  const subject = sanitizeHeaderValue(message.subject || headers.subject || '');
+  const contentType = String(headers['content-type'] || '').toLowerCase();
+  const action = String(headers.action || '').toLowerCase();
+  const status = String(headers.status || '').toLowerCase();
+  const diagnostic = String(headers['diagnostic-code'] || '').toLowerCase();
+  const finalRecipient = String(headers['final-recipient'] || '').toLowerCase();
+  const body = [
+    message.text,
+    message.body,
+    message.cleanText,
+    message.snippet,
+  ].filter((part) => typeof part === 'string').join('\n').toLowerCase();
+
+  const structuredFailure =
+    action === 'failed' ||
+    /^5\./.test(status) ||
+    /\b5\d\d\b/.test(diagnostic) ||
+    Boolean(finalRecipient && (action === 'failed' || /^5\./.test(status))) ||
+    (/multipart\/report/.test(contentType) && /delivery-status/.test(contentType));
+
+  if (structuredFailure) return true;
+
+  const bounceSubject =
+    /delivery status notification|undelivered mail|mail delivery failed|delivery failure|returned mail|non[- ]delivery report|failure notice|delivery has failed/i.test(subject);
+  const bounceBody =
+    /final-recipient:|diagnostic-code:|action:\s*failed|status:\s*5\.[0-9.]+|could not be delivered|was not delivered|returned to sender|address not found|mailbox unavailable|user unknown|550 5\./i.test(body);
+
+  return bounceSubject && bounceBody;
 }
 
 function toPlain(doc) {
@@ -359,6 +428,18 @@ function isOAuthError(err) {
 
 function isGmailLike(value) {
   return Boolean(value && value.users && value.users.messages);
+}
+
+function extractGmailListItems(response) {
+  const data = response && response.data && typeof response.data === 'object'
+    ? response.data
+    : response || {};
+  const items = Array.isArray(data.messages)
+    ? data.messages
+    : Array.isArray(data.items)
+      ? data.items
+      : [];
+  return items.filter((item) => item && typeof item === 'object' && item.id);
 }
 
 function deliveryEnvelope({ status, messageId, deliveryKey, providerMessageId, providerThreadId, recipientEmail, threadId, reconciled, uncertainty, errorCode }) {
@@ -709,7 +790,7 @@ async function searchSentMessages({ gmail, messageId, deliveryKey, maxRecent = 2
     matches: [],
     errors: [],
     fallbackScanned: 0,
-    searchedAt: now(),
+    searchedAt: new Date(),
   };
   if (!gmail || !gmail.users || !gmail.users.messages || typeof gmail.users.messages.list !== 'function') {
     result.errors.push('Gmail messages.list is unavailable for reconciliation.');
@@ -742,7 +823,7 @@ async function searchSentMessages({ gmail, messageId, deliveryKey, maxRecent = 2
       result.matches.push({
         id: candidate.id,
         threadId: candidate.threadId || metadata?.data?.threadId || metadata?.threadId || null,
-        matchedBy: matchedBy || 'rfc822msgid',
+        matchedBy: matchedBy || (trustQuery ? 'Message-ID' : 'rfc822msgid'),
         headers,
       });
     }
@@ -1207,12 +1288,12 @@ function createDeliveryService(overrides = {}) {
 
     const m = message || {};
     const content = isPlainObject(event?.content) ? event.content : {};
-    const explicitRecipient = params.recipientEmail || params.to || draft.recipientEmail || draft.replyTo || content.sender || null;
+    const explicitRecipient = params.recipientEmail || params.to || draft.recipientEmail || draft.replyTo || null;
     const recipientSource =
       explicitRecipient ||
       m.replyTo ||
       m.replyRecipient ||
-      draft.replyTo ||
+      content.replyTo ||
       content.sender ||
       draft.sender ||
       null;
@@ -1336,7 +1417,7 @@ function createDeliveryService(overrides = {}) {
         result.matches.push({
           id: candidate.id,
           threadId: candidate.threadId || metadata?.data?.threadId || metadata?.threadId || null,
-          matchedBy: matchedBy || 'rfc822msgid',
+          matchedBy: matchedBy || (trustQuery ? 'Message-ID' : 'rfc822msgid'),
           headers,
         });
       }
@@ -1495,6 +1576,7 @@ function createDeliveryService(overrides = {}) {
     note,
     errorCode = null,
     at,
+    pushFields = {},
   }) {
     const nextVersion = (Number.isInteger(draftVersion) && draftVersion > 0 ? draftVersion : 1) + 1;
     const filter = { _id: draftId, userId, status: fromStatus };
@@ -1506,6 +1588,7 @@ function createDeliveryService(overrides = {}) {
       },
       $inc: { version: 1 },
       $push: {
+        ...pushFields,
         history: historyEntry({
           action,
           fromStatus,
@@ -1631,6 +1714,20 @@ function createDeliveryService(overrides = {}) {
       note: `Gmail definitively rejected the send: ${errorMessage(error)}`,
       errorCode,
       at,
+      pushFields: {
+        deliveryAttemptsLog: {
+          attempt: Number(claimed.deliveryAttempts) || 1,
+          at,
+          error: errorMessage(error),
+          errorCode,
+          statusBefore: claimed.status,
+          statusAfter: 'failed',
+          deliveryKey: claimed.deliveryKey || null,
+          messageId: claimed.messageId || null,
+          reconciled: false,
+          bounce: false,
+        },
+      },
     });
     return draftOutcome(updated, {
       acceptedByGmail: false,
@@ -1699,6 +1796,51 @@ function createDeliveryService(overrides = {}) {
     });
   }
 
+  async function sendRaw({ gmail, userId, user, rawPayload, messageId, deliveryKey, threadId }) {
+    const encodedRaw = typeof rawPayload === 'string'
+      ? rawPayload
+      : rawPayload?.encodedRaw || encodeRaw(rawPayload?.raw || '');
+
+    if (typeof deps.sendEmail === 'function') {
+      const response = await deps.sendEmail({
+        userId,
+        tenantId: userId,
+        user,
+        raw: encodedRaw,
+        rawPayload,
+        messageId,
+        deliveryKey,
+        threadId: threadId ? String(threadId) : null,
+      });
+      const data = response?.data || response || {};
+      return {
+        providerMessageId: data.id || data.messageId || data.providerMessageId || null,
+        providerThreadId: data.threadId || data.providerThreadId || (threadId ? String(threadId) : null),
+        labelIds: Array.isArray(data.labelIds) ? data.labelIds : [],
+        raw: response,
+      };
+    }
+
+    const send = gmail?.users?.messages?.send;
+    if (typeof send !== 'function') {
+      throw new DeliveryServiceError('Gmail messages.send is unavailable.', 'GMAIL_CLIENT_UNAVAILABLE', 500);
+    }
+
+    const requestBody = { raw: encodedRaw };
+    if (threadId) requestBody.threadId = String(threadId);
+    const response = await send.call(gmail.users.messages, {
+      userId: 'me',
+      requestBody,
+    });
+    const data = response?.data || response || {};
+    return {
+      providerMessageId: data.id || data.messageId || null,
+      providerThreadId: data.threadId || (threadId ? String(threadId) : null),
+      labelIds: Array.isArray(data.labelIds) ? data.labelIds : [],
+      raw: response,
+    };
+  }
+
   /** Send after draft has been atomically claimed. */
   async function sendAfterClaim({
     userId,
@@ -1738,7 +1880,7 @@ function createDeliveryService(overrides = {}) {
         if (isRateLim && attempt < backoffConfig.maxRateLimitRetries) {
           await recordAttempt(draftId, userId, {
             error: errorMessage(err),
-            errorCode: err?.code || 'RATE_LIMIT',
+            errorCode: 'RATE_LIMIT',
             statusBefore: claimed.status,
             statusAfter: 'sending',
             deliveryKey,
@@ -1755,8 +1897,11 @@ function createDeliveryService(overrides = {}) {
         }
 
         if (!isAmbig) {
-          const finalErrorCode = isRateLim ? 'RATE_LIMIT_EXCEEDED' : (err?.code || 'GMAIL_SEND_FAILED');
-          const finalizeOpts = isRateLim && requiresReconnect ? { requiresReconnect: isOAuthError(err), reconnectError: isOAuthError(err) ? errorMessage(err) : null } : {};
+          const finalErrorCode = isRateLim ? 'RATE_LIMIT_EXCEEDED' : (isOAuthError(err) ? 'GMAIL_SEND_FAILED' : (err?.code || 'GMAIL_SEND_FAILED'));
+          const reconnectRequired = isOAuthError(err);
+          const finalizeOpts = reconnectRequired
+            ? { requiresReconnect: true, reconnectError: errorMessage(err) }
+            : {};
           return finalizeFailed({
             userId,
             draftId,
@@ -1820,6 +1965,23 @@ function createDeliveryService(overrides = {}) {
           });
         }
       }
+    }
+
+    if (providerResponse) {
+      return finalizeSent({
+        userId,
+        draftId,
+        claimed,
+        providerMessageId: providerResponse.providerMessageId,
+        providerThreadId: providerResponse.providerThreadId || threadId,
+        recipientEmail,
+        messageId,
+        deliveryKey,
+        threadId,
+        reconciled: false,
+        actor,
+        at,
+      });
     }
 
     // Exhausted rate-limit retries without success.
@@ -2634,7 +2796,6 @@ function createDeliveryService(overrides = {}) {
     collectMessageIds,
     CUSTOM_DELIVERY_HEADER,
     GMAIL_ACCEPTANCE,
-    default: createDeliveryService(),
   };
 }
 
@@ -2657,6 +2818,9 @@ module.exports = {
   isOAuthError,
   normalizeRfcMessageId,
   collectMessageIds,
+  isPlainObject,
+  isBounceMessage,
+  isModelUsable,
   CUSTOM_DELIVERY_HEADER,
   GMAIL_ACCEPTANCE,
   default: defaultService,

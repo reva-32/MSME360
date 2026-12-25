@@ -54,6 +54,14 @@ decisionSchema.index(
         name: 'uniq_tenant_provider_message',
     }
 );
+decisionSchema.index(
+    { userId: 1, 'content.gmailMessageId': 1 },
+    {
+        unique: true,
+        partialFilterExpression: { 'content.gmailMessageId': { $type: 'string' } },
+        name: 'uniq_tenant_gmail_message',
+    }
+);
 decisionSchema.index({ userId: 1, 'content.conversationId': 1, timestamp: -1 });
 
 // The 3rd argument forces the exact collection name in MongoDB

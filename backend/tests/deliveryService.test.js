@@ -11,9 +11,28 @@ const {
   buildDeliveryKey,
   DeliveryServiceError,
   CUSTOM_DELIVERY_HEADER,
+  isBounceMessage,
 } = require('../services/deliveryService');
 const { createDraftService } = require('../services/draftService');
 const { createDraftsRouter } = require('../routes/drafts');
+
+test('delivery service factory initializes without recursive default construction', () => {
+  const service = createDeliveryService({
+    DraftModel: {},
+    UserModel: {},
+    MessageModel: {},
+    EventModel: {},
+  });
+  assert.equal(typeof service.deliverApprovedDraft, 'function');
+  assert.equal(typeof service.sendManualReply, 'function');
+
+  const error = new DeliveryServiceError('conflict', 'DELIVERY_STATE_CONFLICT', 409, {
+    currentStatus: 'sending',
+  });
+  assert.ok(error instanceof Error);
+  assert.equal(error.statusCode, 409);
+  assert.equal(error.currentStatus, 'sending');
+});
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -426,6 +445,8 @@ test('simultaneous HTTP approvals send one email and do not duplicate', async ()
   const app = express();
   app.use(express.json());
   const fakeAuth = (req, res, next) => {
+    req.userId = 'tenant-a';
+    req.userEmail = 'owner@example.com';
     req.user = { id: 'tenant-a', email: 'owner@example.com' };
     next();
   };
@@ -439,7 +460,7 @@ test('simultaneous HTTP approvals send one email and do not duplicate', async ()
       fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ version: ready.version }),
       });
     const pending = [request(), request()];
     await new Promise((resolve) => setTimeout(resolve, 15));
@@ -588,7 +609,7 @@ test('Gmail overwriting Message-ID is handled by the safe delivery-key header fa
   const draft = await makeApprovedDraft(draftService);
   const result = await delivery.deliverApprovedDraft({ userId: 'tenant-a', draftId: draft._id });
 
-  assert.equal(result.status, 'sent');
+  assert.equal(result.status, 'sent', JSON.stringify(result.deliveryMeta?.reconciliation || result.delivery));
   assert.equal(result.reconciled, true);
   assert.equal(result.providerMessageId, 'gmail-overwritten-id');
   assert.equal(result.messageId, deterministicMessageId);
@@ -684,7 +705,7 @@ test('delivery error class and validation are explicit', async () => {
 test('rate-limit errors trigger exponential backoff and retry', async () => {
   let attempt = 0;
   const delays = [];
-  const { draftService, delivery } = createHarness({
+  const { DraftModel, draftService, delivery } = createHarness({
     gmailHandlers: {
       send(args) {
         attempt += 1;
@@ -712,7 +733,7 @@ test('rate-limit errors trigger exponential backoff and retry', async () => {
 });
 
 test('OAuth expiry persists reconnect requirement and marks draft failed', async () => {
-  const { draftService, delivery } = createHarness({
+  const { DraftModel, draftService, delivery } = createHarness({
     gmailHandlers: {
       send() {
         const err = new Error('Invalid credentials');
@@ -733,40 +754,21 @@ test('OAuth expiry persists reconnect requirement and marks draft failed', async
   assert.equal(lastAttempt.errorCode, 'GMAIL_SEND_FAILED', 'last attempt should record the send failure');
 });
 
-test('bounce detection marks delivery failed with BOUNCE_CONFIRMED', async () => {
-  let messageData;
-  const { draftService, delivery } = createHarness({
-    gmailHandlers: {
-      send(args) {
-        const raw = `From: owner@business.example\r\nTo: customer@example.com\r\nSubject: Re: Test\r\nMessage-ID: <msme360.xxx@business.example>\r\nX-MSME360-Delivery-Key: test-key-123\r\n\r\nThis is the original message body`;
-        messageData = {
-          subject: 'Delivery Status Notification',
-          body: raw,
-          payload: {
-            headers: [
-              { name: 'Feedback-ID', value: 'some-feedback-id' },
-              { name: 'Action', value: 'failed' },
-            ],
-          },
-        };
-        // Mock the raw return for sendRaw
-        return { data: { id: 'gmail-sent-bounce', threadId: 'thread-test' } };
-      },
+test('bounce detection recognizes structured delivery failures without false positives', () => {
+  const bounce = {
+    subject: 'Delivery Status Notification (Failure)',
+    body: 'Final-Recipient: rfc822; customer@example.com\\nAction: failed\\nStatus: 5.1.1\\nDiagnostic-Code: smtp; 550 5.1.1 user unknown',
+    payload: {
+      headers: [
+        { name: 'Content-Type', value: 'multipart/report; report-type=delivery-status' },
+        { name: 'Action', value: 'failed' },
+        { name: 'Status', value: '5.1.1' },
+      ],
     },
-  });
-  const draft = await makeApprovedDraft(draftService, { recipientEmail: 'customer@example.com' });
-  // We need to test bounce via gmailSyncService, but let's test the deliveryService directly
-  // First, let's mark a draft as sent then simulate bounce
-  const sent = await delivery.deliverApprovedDraft({ userId: 'tenant-a', draftId: draft._id });
-  assert.equal(sent.status, 'sent');
-  // Now simulate bounce detection
-  const bounceResult = await delivery.markBounceFailed({
-    userId: 'tenant-a',
-    messageId: draft.messageId,
-    error: 'Bounce confirmed',
-  });
-  // Actually markBounceFailed is not exported; test the gmailSyncService integration instead
-  // For now, verify the draft has attempt log
-  const stored = DraftModel.docs.get(draft._id);
-  assert.ok(stored.deliveryAttemptsLog.length >= 1);
+  };
+  assert.equal(isBounceMessage(bounce), true);
+  assert.equal(isBounceMessage({
+    subject: 'Customer says their order was not delivered',
+    body: 'Please check the shipment status.',
+  }), false);
 });

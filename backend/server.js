@@ -38,6 +38,7 @@ console.log('📦 Loading routes...');
 const authRoutes    = require('./routes/auth');
 console.log('   - Auth routes ready');
 const billingRoutes = require('./routes/billing');
+const financeRoutes = require('./routes/finance');
 console.log('   - Billing routes ready');
 const settingsRoutes= require('./routes/settings');
 console.log('   - Settings routes ready');
@@ -110,6 +111,7 @@ app.use('/invoices', express.static(path.join(__dirname, 'public', 'invoices')))
 // ── API Routes ────────────────────────────────────────────────────────────────
 app.use('/api',           authRoutes);      // POST /api/signup, POST /api/login
 app.use('/api/billing',   billingRoutes);   // GET/POST /api/billing/...
+app.use('/api/finance',   financeRoutes);   // Finance API contracts
 app.use('/api/settings',  settingsRoutes);  // GET/PUT  /api/settings/...
 app.use('/api/ingest',    ingestRoutes);    // POST /api/ingest, POST /api/ingest/ocr
 app.use('/api/search',    searchRoutes);    // POST /api/search
