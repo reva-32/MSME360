@@ -2,6 +2,7 @@
 
 const User = require('../models/user');
 const { parseGmailMessage } = require('./gmailClient');
+const { encryptSecret, decryptSecret } = require('../utils/secretBox');
 
 // Loaded lazily so importing this module (and running sync unit tests with
 // injected Gmail clients) does not pay the large googleapis startup cost.
@@ -76,18 +77,18 @@ async function getOAuth2ClientForTenant(tenantId) {
   );
 
   oauth2Client.setCredentials({
-    access_token: user.googleAccessToken,
-    refresh_token: user.googleRefreshToken,
-    expiry_date: user.googleTokenExpiry ? new Date(user.googleTokenExpiry).getTime() : undefined,
+    access_token: decryptSecret(user.googleAccessToken),
+    refresh_token: decryptSecret(user.googleRefreshToken),
+    expiry_date: user.googleTokenExpiry ? Number(user.googleTokenExpiry) : undefined,
   });
 
   // Event listener: triggered automatically by googleapis when the access_token expires
   oauth2Client.on('tokens', async (tokens) => {
     console.log(`[Gmail OAuth] Access token refreshed for tenant ${tenantId}.`);
 
-    user.googleAccessToken = tokens.access_token;
-    if (tokens.refresh_token) user.googleRefreshToken = tokens.refresh_token;
-    if (tokens.expiry_date) user.googleTokenExpiry = new Date(tokens.expiry_date);
+    user.googleAccessToken = encryptSecret(tokens.access_token);
+    if (tokens.refresh_token) user.googleRefreshToken = encryptSecret(tokens.refresh_token);
+    if (tokens.expiry_date) user.googleTokenExpiry = Number(tokens.expiry_date);
 
     await user.save();
     console.log(`[Gmail OAuth] Tokens persisted for tenant ${tenantId}.`);
