@@ -2280,8 +2280,9 @@ function createDeliveryService(overrides = {}) {
             changes: { messageId: true, deliveryKey: true },
             at,
           }),
-        }
-      );
+        },
+      }
+    );
     if (!claimed) {
       throw new DeliveryServiceError('Draft was claimed concurrently for retry.', 'DRAFT_ALREADY_CLAIMED', 409, {
         currentStatus: (await findDraft(userId, draftId))?.status,
