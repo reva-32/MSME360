@@ -107,7 +107,7 @@ PurchaseRequestSchema.index({
   userId: 1,
   vendorItemId: 1,
   status: 1,
-}, { unique: true, partialFilterExpression: { status: { $in: ['proposed', 'approved'] } } });
+}, { unique: true, partialFilterExpression: { status: { $in: ['proposed', 'approved'] }, vendorItemId: { $type: 'objectId' } } });
 
 // Method: advance status with history logging.
 PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
