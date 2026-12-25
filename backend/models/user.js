@@ -13,6 +13,8 @@ const UserSchema = new mongoose.Schema({
 
   // ── Google Sheets ──
   googleSheetId: { type: String, default: null },
+  googleSheetSync: { type: mongoose.Schema.Types.Mixed, default: null },
+
 
   // ── Settings fields (filled later in Settings page) ──
   pan:          { type: String, default: "" },
