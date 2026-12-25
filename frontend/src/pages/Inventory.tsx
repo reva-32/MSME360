@@ -14,13 +14,14 @@ export default function InventoryPage() {
   const [items,setItems]=useState<Item[]>([]),[loading,setLoading]=useState(true),[importing,setImporting]=useState(false);
   const [sheetId,setSheetId]=useState(""),[sheetConfigured,setSheetConfigured]=useState(false),[sheetConnected,setSheetConnected]=useState(false);
   const [saving,setSaving]=useState(false),[syncing,setSyncing]=useState("");
+  const [sheetLastSynced,setSheetLastSynced]=useState<string|null>(null);
   const [edits,setEdits]=useState<Record<string,{stock:string;price:string;reorder:string}>>({});
   const fileRef=useRef<HTMLInputElement>(null);
   const load=useCallback(async()=>{
     setLoading(true);
     const [inventory,sheets]=await Promise.all([apiFetch<InventoryResult>("/inventory"),apiFetch<any>("/inventory/sheets/status")]);
     if(inventory.data?.success)setItems(inventory.data.data||[]);
-    if(sheets.data){setSheetConfigured(!!sheets.data.configured);setSheetConnected(!!sheets.data.connected);setSheetId(sheets.data.spreadsheetId||"");}
+    if(sheets.data){setSheetConfigured(!!sheets.data.configured);setSheetConnected(!!sheets.data.connected);setSheetId(sheets.data.spreadsheetId||"");setSheetLastSynced(sheets.data.lastSyncedAt||null);}
     setLoading(false);
   },[]);
   useEffect(()=>{void load();},[load]);
@@ -48,7 +49,7 @@ export default function InventoryPage() {
       {!sheetConfigured&&<p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Sheets service credentials are not configured. Add GOOGLE_CLIENT_EMAIL and GOOGLE_PRIVATE_KEY to the backend environment.</p>}
       <div className="flex flex-col gap-2 sm:flex-row"><Input value={sheetId} onChange={e=>setSheetId(e.target.value)} placeholder="Google spreadsheet ID"/><Button onClick={()=>void connect()} disabled={!sheetConfigured||!sheetId.trim()||saving}>{saving?"Connecting…":"Connect sheet"}</Button></div>
       {sheetConnected&&<div className="flex gap-2"><Button variant="outline" onClick={()=>void sync("pull")} disabled={!!syncing}>{syncing==="pull"?"Importing…":"Pull from Sheets"}</Button><Button onClick={()=>void sync("push")} disabled={!!syncing}>{syncing==="push"?"Pushing…":"Push to Sheets"}</Button></div>}
-      <p className="text-xs text-muted-foreground">Enable Google Sheets API in Google Cloud and share the spreadsheet with the service-account email as Editor. MongoDB remains the system of record.</p>
+      <p className="text-xs text-muted-foreground">Enable Google Sheets API in Google Cloud and share the spreadsheet with the service-account email as Editor. MongoDB remains the system of record. Two-sided edits are detected and blocked instead of silently overwriting data.</p>{sheetLastSynced&&<p className="text-xs text-muted-foreground">Last successful sync: {new Date(sheetLastSynced).toLocaleString()}</p>}
     </GlassCard>
     <GlassCard hover={false} className="overflow-hidden p-0"><div className="border-b p-4"><h2 className="font-semibold">Product catalogue</h2><p className="text-sm text-muted-foreground">Import CSV to give the agent business-specific product and stock knowledge.</p></div>
       {loading?<p className="p-8 text-sm text-muted-foreground">Loading inventory…</p>:items.length===0?<div className="p-10 text-center"><Package className="mx-auto h-8 w-8 text-muted-foreground"/><p className="mt-3 font-medium">No inventory yet</p><p className="mt-1 text-sm text-muted-foreground">Import a CSV to get started.</p></div>:
