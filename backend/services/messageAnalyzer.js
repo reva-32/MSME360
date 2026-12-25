@@ -424,7 +424,11 @@ function extractFallbackProducts(input) {
     const match = /^(\d+(?:\.\d+)?)\s+(.+)$/.exec(cleaned);
     if (!match) return null;
     const name = match[2].trim();
-    if (!name || /^(?:the|a|an|of|for|to)\b/i.test(name)) return null;
+    if (
+      !name ||
+      /^(?:the|a|an|of|for|to)\b/i.test(name) ||
+      /^(?:units?|items?|things?|products?|pieces?|stuff)\b/i.test(name)
+    ) return null;
     return {
       name: name.slice(0, 160),
       quantity: Number(match[1]),
