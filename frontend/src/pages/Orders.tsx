@@ -131,7 +131,7 @@ export default function OrdersPage() {
               </div>
               {order.status === "proposed" ? (
                 <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => void act(`confirm-${order._id}`, `/orders/${order._id}/confirm`, "Order approved and stock deducted.")} disabled={busy !== null || order.items.some((item) => item.stockStatus === "unmatched" || item.stockStatus === "shortage")}>
+                  <Button size="sm" onClick={() => void act(`confirm-${order._id}`, `/orders/${order._id}/confirm`, "Order approved and stock deducted.")} disabled={busy !== null || order.items.some((item) => item.stockStatus === "unmatched")}>
                     {busy === `confirm-${order._id}` ? "Approving…" : "Approve order"}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => void act(`procure-${order._id}`, `/orders/${order._id}/generate-purchase-request`, "Procurement plan generated.")} disabled={busy !== null}>
