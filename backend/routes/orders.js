@@ -73,31 +73,52 @@ router.patch('/:id', protect, async (req, res) => {
       return sendError(res, 409, `Cannot edit order in "${order.status}" status. Only "proposed" orders may be edited.`);
     }
 
-    // If new items provided, replace the item list.
-    if (items && Array.isArray(items)) {
+    // If new items are provided, validate and resolve every inventory link
+    // within this tenant before saving the proposal.
+    if (items !== undefined) {
+      if (!Array.isArray(items) || items.length === 0 || items.length > 100) {
+        return sendError(res, 400, 'items must contain between 1 and 100 order lines.');
+      }
       const resolvedItems = [];
       for (const item of items) {
-        let inventoryId = item.inventoryId;
-        // If inventoryId is not supplied, try resolve by SKU or name.
-        if (!inventoryId) {
-          const Inv = mongoose.model('Inventory');
-          let query = { userId: req.userId, isActive: true };
-          if (item.sku) query.sku = item.sku;
-          else query.name = new RegExp(`^${item.productName}$`, 'i');
-          const inv = await Inv.findOne(query);
-          if (inv) inventoryId = inv._id;
+        const productName = typeof item.productName === 'string' ? item.productName.trim() : '';
+        const quantityRequested = Number(item.quantityRequested);
+        if (!productName || !Number.isInteger(quantityRequested) || quantityRequested < 1) {
+          return sendError(res, 400, 'Each order line needs a product name and positive integer quantity.');
         }
+
+        let inventory = null;
+        if (item.inventoryId) {
+          if (!mongoose.isValidObjectId(item.inventoryId)) {
+            return sendError(res, 400, `Invalid inventory reference for ${productName}.`);
+          }
+          inventory = await Inventory.findOne({
+            _id: item.inventoryId, userId: req.userId, isActive: { $ne: false },
+          });
+          if (!inventory) {
+            return sendError(res, 400, `Selected inventory item for ${productName} is unavailable in this workspace.`);
+          }
+        } else {
+          const filter = { userId: req.userId, isActive: { $ne: false } };
+          if (item.sku) filter.sku = String(item.sku).trim();
+          else filter.$or = [{ name: productName }, { aliases: productName }];
+          inventory = await Inventory.findOne(filter);
+        }
+
         resolvedItems.push({
-          productName: item.productName,
-          sku: item.sku || null,
-          quantityRequested: item.quantityRequested,
-          unit: item.unit || 'pcs',
-          inventoryId,
+          productName,
+          sku: item.sku || inventory?.sku || null,
+          quantityRequested,
+          unit: item.unit || inventory?.unit || 'pcs',
+          inventoryId: inventory?._id || null,
+          availableStockAtProposal: inventory ? Number(inventory.availableStock || 0) : null,
+          stockStatus: !inventory ? 'unmatched'
+            : Number(inventory.availableStock || 0) >= quantityRequested ? 'available' : 'shortage',
         });
       }
       order.items = resolvedItems;
       order.totalItems = resolvedItems.length;
-      order.totalQuantity = resolvedItems.reduce((sum, i) => sum + i.quantityRequested, 0);
+      order.totalQuantity = resolvedItems.reduce((sum, item) => sum + item.quantityRequested, 0);
     }
 
     // Preserve note if provided.
