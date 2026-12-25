@@ -1,5 +1,10 @@
 'use strict';
 
+const defaultDraftModel = require('../models/Draft');
+const defaultUserModel = require('../models/user');
+const defaultMessageModel = require('../models/Message');
+const defaultEventModel = require('../models/DecisionEvent');
+
 /**
  * Phase 4: the single outbound-reply delivery service.
  *
