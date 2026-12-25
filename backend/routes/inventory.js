@@ -6,6 +6,7 @@ const Inventory = require('../models/inventory');
 const StockMovement = require('../models/StockMovement');
 const User = require('../models/user');
 const sheetsService = require('../services/sheets.service');
+const sheetsSyncService = require('../services/sheetsSyncService');
 const { parseInventoryCsv } = require('../services/inventoryCsv');
 const router = express.Router();
 router.use(authMiddleware);
@@ -16,8 +17,7 @@ async function pushInventorySnapshot(tenant) {
   const user = await User.findById(tenant).select('googleSheetId').lean();
   if (!user?.googleSheetId) return { synced: false };
   const snapshot = await Inventory.find({ userId: tenant, isActive: { $ne: false } }).sort({ name: 1 }).lean();
-  await sheetsService.replaceInventory(user.googleSheetId, snapshot);
-  return { synced: true, rowsWritten: snapshot.length };
+  return sheetsSyncService.pushTenantInventory(tenant);
 }
 
 router.get('/', async (req, res) => {
@@ -102,44 +102,17 @@ router.put('/sheets/connect', async (req, res) => {
 
 router.post('/sheets/push', async (req, res) => {
   try {
-    const user = await User.findById(userId(req)).select('googleSheetId').lean();
-    if (!user?.googleSheetId) return fail(res, 409, 'Connect a Google Sheet first.');
-    const items = await Inventory.find({ userId: userId(req), isActive: { $ne: false } }).sort({ name: 1 }).lean();
-    return res.json({ success: true, ...(await sheetsService.replaceInventory(user.googleSheetId, items)) });
-  } catch (error) { return fail(res, 502, 'Could not sync inventory to Google Sheets.', { details: error.message }); }
+    return res.json({ success: true, ...(await sheetsSyncService.pushTenantInventory(userId(req))) });
+  } catch (error) {
+    return fail(res, error.status || 502, error.message || 'Could not sync inventory to Google Sheets.', { code: error.code || null });
+  }
 });
 
 router.post('/sheets/pull', async (req, res) => {
   try {
-    const user = await User.findById(userId(req)).select('googleSheetId').lean();
-    if (!user?.googleSheetId) return fail(res, 409, 'Connect a Google Sheet first.');
-    const rows = await sheetsService.readInventory(user.googleSheetId); let created = 0, updated = 0;
-    for (const row of rows) {
-      const name = String(row['product name'] || row.name || '').trim(); if (!name) continue;
-      const sku = String(row.sku || '').trim() || null;
-      const stock = Number(row['stock on hand'] ?? row['available stock'] ?? row.stock ?? 0);
-      const price = Number(row['unit price'] ?? row.price ?? 0);
-      if (!Number.isFinite(stock) || stock < 0 || !Number.isFinite(price) || price < 0) continue;
-      const data = { name, sku, aliases: String(row.aliases || '').split('|').map((v) => v.trim()).filter(Boolean), brand: row.brand || null, model: row.model || null, variant: row.variant || null, unit: row.unit || 'pcs', availableStock: stock, reservedStock: Math.max(0, Number(row['reserved stock'] || 0)), reorderLevel: row['reorder point'] ? Math.max(0, Number(row['reorder point'])) : null, price, stockLevel: stock };
-      const filter = sku ? { userId: userId(req), sku } : { userId: userId(req), name };
-      const existing = await Inventory.findOne(filter);
-      if (existing) {
-        const before = Number(existing.availableStock || 0);
-        existing.set(data);
-        await existing.save();
-        if (before !== stock) await StockMovement.create({ userId: userId(req), inventoryId: existing._id, quantityDelta: stock - before, description: 'Google Sheets inventory import adjustment', stockBefore: before, stockAfter: stock });
-        updated += 1;
-      } else {
-        const item = await Inventory.create({ ...data, userId: userId(req) });
-        await StockMovement.create({ userId: userId(req), inventoryId: item._id, quantityDelta: stock, description: 'Initial stock from Google Sheets import', stockBefore: 0, stockAfter: stock });
-        created += 1;
-      }
-    }
-    if (user?.googleSheetId) {
-      const snapshot = await Inventory.find({ userId: userId(req), isActive: { $ne: false } }).sort({ name: 1 }).lean();
-      await sheetsService.replaceInventory(user.googleSheetId, snapshot);
-    }
-    return res.json({ success: true, created, updated, rowsRead: rows.length });
-  } catch (error) { return fail(res, 502, 'Could not import inventory from Google Sheets.', { details: error.message }); }
+    return res.json(await sheetsSyncService.pullTenantInventory(userId(req)));
+  } catch (error) {
+    return fail(res, error.status || 502, error.message || 'Could not import inventory from Google Sheets.', { code: error.code || null });
+  }
 });
 module.exports = router;
