@@ -118,6 +118,26 @@ async function fetchMessageById(tenantId, messageId) {
 }
 
 /**
+ * Download a Gmail attachment only when explicitly requested by the OCR job.
+ * Attachment bytes are never persisted in MongoDB or included in AI prompts.
+ */
+async function fetchAttachment(tenantId, messageId, attachmentId, options = {}) {
+  if (!messageId || !attachmentId) throw new Error('messageId and attachmentId are required.');
+  const auth = await getOAuth2ClientForTenant(tenantId);
+  const gmail = loadGoogleApis().gmail({ version: 'v1', auth });
+  const response = await gmail.users.messages.attachments.get({
+    userId: 'me',
+    messageId: String(messageId),
+    id: String(attachmentId),
+  });
+  const encoded = response.data?.data || '';
+  const buffer = Buffer.from(String(encoded).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const maxBytes = Number(options.maxBytes) || 10 * 1024 * 1024;
+  if (buffer.length > maxBytes) throw new Error('Attachment exceeds the 10 MB OCR limit.');
+  return buffer;
+}
+
+/**
  * Fetches every page of Gmail history since `startHistoryId`.
  *
  * Returns history records in the order Gmail reported them. Each record keeps
@@ -289,6 +309,7 @@ module.exports = {
   getOAuth2ClientForTenant,
   isGmailReconnectError,
   fetchMessageById,
+  fetchAttachment,
   listHistory,
   listNewMessageIds,
   listRecentInboxMessageIds,
