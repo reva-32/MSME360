@@ -172,7 +172,7 @@ export default function OrdersPage() {
           <input className={fieldClass} placeholder="Tracking / AWB number" aria-label="Tracking number" value={draft.trackingNumber} onChange={(e) => changeTracking(key, current, "trackingNumber", e.target.value)} />
           <input className={fieldClass} placeholder="Tracking URL (https://…)" aria-label="Tracking URL" value={draft.trackingUrl} onChange={(e) => changeTracking(key, current, "trackingUrl", e.target.value)} />
           <select className={fieldClass} aria-label="Shipment status" value={draft.status} onChange={(e) => changeTracking(key, current, "status", e.target.value)}>
-            {["not_shipped","label_created","picked_up","in_transit","out_for_delivery","delivered","exception"].map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
+            {["not_shipped","label_created","picked_up","in_transit","out_for_delivery","delivered","exception"].map((status) => <option key={status} value={status}>{status.replace(/_/g, " ")}</option>)}
           </select>
           <input className={fieldClass} type="date" aria-label="Estimated delivery" value={draft.estimatedDelivery} onChange={(e) => changeTracking(key, current, "estimatedDelivery", e.target.value)} />
           <input className={fieldClass} placeholder="Update note (optional)" aria-label="Tracking note" value={draft.note} onChange={(e) => changeTracking(key, current, "note", e.target.value)} />
@@ -183,7 +183,7 @@ export default function OrdersPage() {
             {busy === `tracking-${key}` ? "Saving…" : "Save tracking"}
           </Button>
         </div>
-        {current?.events?.length ? <div className="space-y-1 border-t pt-2">{current.events.slice(-3).reverse().map((event, index) => <p key={`${event.at || index}-${index}`} className="text-[11px] text-muted-foreground"><span className="font-medium text-foreground">{event.status.replaceAll("_", " ")}</span>{event.note ? ` · ${event.note}` : ""}{event.at ? ` · ${new Date(event.at).toLocaleString()}` : ""}</p>)}</div> : null}
+        {current?.events?.length ? <div className="space-y-1 border-t pt-2">{current.events.slice(-3).reverse().map((event, index) => <p key={`${event.at || index}-${index}`} className="text-[11px] text-muted-foreground"><span className="font-medium text-foreground">{event.status.replace(/_/g, " ")}</span>{event.note ? ` · ${event.note}` : ""}{event.at ? ` · ${new Date(event.at).toLocaleString()}` : ""}</p>)}</div> : null}
       </div>
     );
   };
