@@ -99,7 +99,7 @@ router.put('/sheets/connect', async (req, res) => {
 
 router.post('/sheets/push', async (req, res) => {
   try {
-    return res.json({ success: true, ...(await sheetsSyncService.pushTenantInventory(userId(req))) });
+    return res.json({ success: true, ...(await sheetsSyncService.pushTenantInventory(userId(req), { resolveConflict: req.body?.resolveConflict === true })) });
   } catch (error) {
     return fail(res, error.status || 502, error.message || 'Could not sync inventory to Google Sheets.', { code: error.code || null });
   }
@@ -107,7 +107,7 @@ router.post('/sheets/push', async (req, res) => {
 
 router.post('/sheets/pull', async (req, res) => {
   try {
-    return res.json(await sheetsSyncService.pullTenantInventory(userId(req)));
+    return res.json(await sheetsSyncService.pullTenantInventory(userId(req), { resolveConflict: req.body?.resolveConflict === true }));
   } catch (error) {
     return fail(res, error.status || 502, error.message || 'Could not import inventory from Google Sheets.', { code: error.code || null });
   }
