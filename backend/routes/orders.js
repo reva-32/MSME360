@@ -258,6 +258,81 @@ router.post('/:id/fulfill', protect, async (req, res) => {
   }
 });
 
+const TRACKING_STATUSES = new Set(['not_shipped', 'label_created', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'exception']);
+
+function normalizeTrackingInput(body = {}) {
+  const tracking = {};
+  for (const key of ['carrier', 'trackingNumber']) {
+    if (body[key] !== undefined) {
+      const value = String(body[key] || '').trim();
+      if (value.length > 120) throw new Error(`${key} must be 120 characters or fewer.`);
+      tracking[key] = value || null;
+    }
+  }
+  if (body.trackingUrl !== undefined) {
+    const value = String(body.trackingUrl || '').trim();
+    if (value) {
+      let parsed;
+      try { parsed = new URL(value); } catch (_) { throw new Error('Tracking URL must be a valid HTTP(S) URL.'); }
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Tracking URL must use HTTP or HTTPS.');
+    }
+    tracking.trackingUrl = value || null;
+  }
+  if (body.estimatedDelivery !== undefined) {
+    const date = body.estimatedDelivery ? new Date(body.estimatedDelivery) : null;
+    if (date && Number.isNaN(date.getTime())) throw new Error('estimatedDelivery must be a valid date.');
+    tracking.estimatedDelivery = date;
+  }
+  if (body.status !== undefined) {
+    if (!TRACKING_STATUSES.has(body.status)) throw new Error('Unsupported shipment status.');
+    tracking.status = body.status;
+  }
+  return tracking;
+}
+
+async function updateTrackingRecord(Model, id, tenantId, field, body, changedBy) {
+  const tracking = normalizeTrackingInput(body);
+  const record = await Model.findOne({ _id: id, userId: tenantId });
+  if (!record) return { missing: true };
+  const current = record[field] || {};
+  const nextStatus = tracking.status || current.status || 'not_shipped';
+  const statusChanged = nextStatus !== (current.status || 'not_shipped');
+  record[field] = { ...current.toObject?.() || current, ...tracking, updatedAt: new Date(), events: current.events || [] };
+  if (statusChanged || body.note) {
+    record[field].events.push({
+      status: nextStatus,
+      note: String(body.note || (statusChanged ? `Shipment status updated by ${changedBy || 'owner'}.` : '')).slice(0, 500),
+      at: new Date(),
+    });
+  }
+  await record.save();
+  return { record };
+}
+
+// PATCH /api/orders/:id/shipment - owner-maintained customer tracking details.
+router.patch('/:id/shipment', protect, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return sendError(res, 400, 'Invalid order ID.');
+    const result = await updateTrackingRecord(Order, req.params.id, req.userId, 'shipmentTracking', req.body, req.userEmail);
+    if (result.missing) return sendError(res, 404, 'Order not found.');
+    return res.json({ success: true, data: result.record.shipmentTracking });
+  } catch (err) {
+    return sendError(res, 400, err.message || 'Could not update shipment tracking.');
+  }
+});
+
+// PATCH /api/orders/purchase-requests/:id/shipment - supplier tracking details.
+router.patch('/purchase-requests/:id/shipment', protect, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return sendError(res, 400, 'Invalid purchase request ID.');
+    const result = await updateTrackingRecord(PurchaseRequest, req.params.id, req.userId, 'supplierTracking', req.body, req.userEmail);
+    if (result.missing) return sendError(res, 404, 'Purchase request not found.');
+    return res.json({ success: true, data: result.record.supplierTracking });
+  } catch (err) {
+    return sendError(res, 400, err.message || 'Could not update supplier tracking.');
+  }
+});
+
 // POST /api/orders/:id/cancel - cancel an order and restore stock exactly once.
 router.post('/:id/cancel', protect, async (req, res) => {
   let session;
