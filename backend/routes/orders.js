@@ -379,14 +379,11 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       return sendError(res, 409, `Cannot generate purchase request in "${order.status}" status.`);
     }
 
-    // Plan replenishment against the proposed order quantity, not only today's stock.
+    // Aggregate duplicate order lines before planning replenishment.
+    const orderPlan = calculateOrderRequirements(order.items);
     const lowStockItems = [];
-    const unresolvedItems = [];
-    for (const item of order.items) {
-      if (!item.inventoryId) {
-        unresolvedItems.push({ productName: item.productName, sku: item.sku || null });
-        continue;
-      }
+    const unresolvedItems = [...orderPlan.unresolved];
+    for (const item of orderPlan.requirements) {
       const inv = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId, isActive: { $ne: false } });
       if (!inv) {
         unresolvedItems.push({ productName: item.productName, sku: item.sku || null });
