@@ -3,6 +3,7 @@
 const User = require('../models/user');
 const { parseGmailMessage } = require('./gmailClient');
 const { encryptSecret, decryptSecret } = require('../utils/secretBox');
+const env = require('../config/env');
 
 // Loaded lazily so importing this module (and running sync unit tests with
 // injected Gmail clients) does not pay the large googleapis startup cost.
@@ -71,9 +72,9 @@ async function getOAuth2ClientForTenant(tenantId) {
 
   const google = loadGoogleApis();
   const oauth2Client = new google.auth.OAuth2(
-    process.env.GMAIL_CLIENT_ID,
-    process.env.GMAIL_CLIENT_SECRET,
-    process.env.GMAIL_REDIRECT_URI
+    env.googleClientId,
+    env.googleClientSecret,
+    env.googleRedirectUri
   );
 
   oauth2Client.setCredentials({
@@ -274,7 +275,8 @@ async function setupPubSubWatch(tenantId) {
     const auth = await getOAuth2ClientForTenant(tenantId);
     const gmail = loadGoogleApis().gmail({ version: 'v1', auth });
 
-    const topicName = process.env.GMAIL_PUBSUB_TOPIC;
+    const topicName = env.googlePubsubTopic;
+    if (!topicName) throw new Error('GOOGLE_PUBSUB_TOPIC is not configured.');
 
     const response = await gmail.users.watch({
       userId: 'me',
