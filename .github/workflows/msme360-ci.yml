@@ -1,4 +1,5 @@
 name: MSME-360 CI
+# Run the same checks on the active feature branch before it is merged.
 
 on:
   push:
