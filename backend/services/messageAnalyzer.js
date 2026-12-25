@@ -404,6 +404,87 @@ function mapClassifierCategory(category) {
   }
 }
 
+
+/**
+ * Conservative fallback extraction for product lists when Groq is unavailable.
+ * It only keeps explicit numeric quantities and short product names between
+ * two quantity-bearing list items; it never invents prices or delivery dates.
+ */
+function extractFallbackProducts(input) {
+  const body = String(input.body || '').replace(/\s+/g, ' ').trim();
+  if (!body) return [];
+
+  const segments = body
+    .split(/[,;]|\band\b/gi)
+    .map((part) => part.replace(/[.!?]+$/g, '').trim())
+    .filter(Boolean)
+    .slice(0, 20);
+  const parsed = segments.map((segment) => {
+    const cleaned = segment.replace(/^(?:(?:please|pls|kindly)\s+)?(?:we\s+)?(?:need|want|require|order|buy|send|supply|get)\s+/i, '').trim();
+    const match = /^(\d+(?:\.\d+)?)\s+(.+)$/.exec(cleaned);
+    if (!match) return null;
+    const name = match[2].trim();
+    if (
+      !name ||
+      /^(?:the|a|an|of|for|to)\b/i.test(name) ||
+      /^(?:units?|items?|things?|products?|pieces?|stuff)\b/i.test(name)
+    ) return null;
+    return {
+      name: name.slice(0, 160),
+      quantity: Number(match[1]),
+      unit: null,
+      quoted_price: null,
+      currency: null,
+    };
+  });
+
+  const quantityIndexes = parsed
+    .map((product, index) => (product ? index : -1))
+    .filter((index) => index >= 0);
+  if (quantityIndexes.length === 0) return [];
+
+  const products = [];
+  for (let i = 0; i < quantityIndexes.length; i += 1) {
+    const index = quantityIndexes[i];
+    products.push(parsed[index]);
+    const nextIndex = quantityIndexes[i + 1];
+    if (nextIndex === undefined) continue;
+
+    // An unnumbered item is retained only when it appears inside a list
+    // bounded by explicit quantity-bearing items (e.g. "3 TVs, headphones
+    // and 1 music system"). This avoids treating the rest of an email as a SKU.
+    for (let middle = index + 1; middle < nextIndex; middle += 1) {
+      const name = segments[middle].trim();
+      const words = name.split(/\s+/);
+      if (
+        name &&
+        words.length <= 6 &&
+        !/^(?:please|pls|kindly|send|share|provide|reply|first|then|before|after|do|let|we|i|you)\b/i.test(name)
+      ) {
+        products.push({
+          name: name.slice(0, 160),
+          quantity: null,
+          unit: null,
+          quoted_price: null,
+          currency: null,
+        });
+      }
+    }
+  }
+  return products.slice(0, 10);
+}
+
+function summarizeFallbackProducts(products) {
+  const labels = products.map((product) =>
+    product.quantity === null
+      ? product.name
+      : `${product.quantity} ${product.name}`
+  );
+  if (labels.length === 1) return `Customer requests ${labels[0]}.`;
+  if (labels.length === 2) return `Customer requests ${labels[0]} and ${labels[1]}.`;
+  return `Customer requests ${labels.slice(0, -1).join(', ')}, and ${labels[labels.length - 1]}.`;
+}
+
 function localSummary(input) {
   const source = firstString(input.subject, input.body, '');
   const compact = source.replace(/\s+/g, ' ').trim();
@@ -431,8 +512,10 @@ async function runFallbackClassifier(deps, input, options, reason) {
     console.warn('[MessageAnalyzer] Fallback classifier failed:', err.message);
   }
 
-  const summary =
-    classification && typeof classification.summary === 'string' && classification.summary.trim()
+  const products = extractFallbackProducts(input);
+  const summary = products.length > 0
+    ? summarizeFallbackProducts(products)
+    : classification && typeof classification.summary === 'string' && classification.summary.trim()
       ? classification.summary.trim()
       : localSummary(input);
 
@@ -441,7 +524,7 @@ async function runFallbackClassifier(deps, input, options, reason) {
     confidence: 0.2,
     needs_attention: true,
     summary,
-    products: [],
+    products,
     requested_delivery_date: null,
     customer_details: emptyCustomerDetails(),
     attention_reason: `${reason} Fallback classifier used; manual review required.`,
@@ -580,6 +663,8 @@ module.exports = {
   validateAnalysisResponse,
   normalizeInput,
   buildEmailPrompt,
+  extractFallbackProducts,
+  summarizeFallbackProducts,
   ANALYSIS_INTENTS,
   INTENTS,
   DEFAULT_CONFIDENCE_THRESHOLD,

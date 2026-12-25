@@ -303,6 +303,41 @@ test('Groq API failures fall back and classifier failure still returns a safe va
   assert.equal(safe.requested_delivery_date, null);
 });
 
+
+test('Groq outage fallback still extracts explicitly listed products and quantities', async () => {
+  const analyzer = createMessageAnalyzer({
+    groqService: {
+      async extractJson() {
+        const error = new Error('Groq unavailable');
+        error.code = 'GROQ_API_ERROR';
+        throw error;
+      },
+    },
+    aiClassifier: {
+      async classifyEmail() {
+        return { category: 'Lead', priority: 'medium', summary: 'Customer requests a quotation.' };
+      },
+    },
+  });
+
+  const result = await analyzer.analyzeMessage({
+    subject: 'order',
+    from: 'buyer@example.com',
+    aiText: 'need 3 sony tvs of 60 inch, headphones and 1 music system, pls send the quotation first then will check if want to order or not, do reply before 28th',
+  });
+
+  assert.equal(result.fallback_used, true);
+  assert.equal(result.needs_attention, true);
+  assert.deepEqual(result.products, [
+    { name: 'sony tvs of 60 inch', quantity: 3, unit: null, quoted_price: null, currency: null },
+    { name: 'headphones', quantity: null, unit: null, quoted_price: null, currency: null },
+    { name: 'music system', quantity: 1, unit: null, quoted_price: null, currency: null },
+  ]);
+  assert.match(result.summary, /3 sony tvs of 60 inch/);
+  assert.match(result.summary, /headphones/);
+  assert.match(result.summary, /1 music system/);
+});
+
 test('empty input falls back without calling Groq and never invents fields', async () => {
   let called = false;
   const analyzer = createMessageAnalyzer({
