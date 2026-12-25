@@ -569,6 +569,23 @@ router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
         throw error;
       }
 
+      // Refresh the originating proposed order's stock snapshot so the
+      // owner can approve it after the replenishment arrives.
+      if (pr.orderId) {
+        const linkedOrder = await Order.findOne({
+          _id: pr.orderId, userId: req.userId,
+        }).session(session);
+        if (linkedOrder && linkedOrder.status === 'proposed') {
+          for (const item of linkedOrder.items) {
+            if (String(item.inventoryId || '') === String(pr.inventoryId)) {
+              item.availableStockAtProposal = updatedInv.availableStock;
+              item.stockStatus = updatedInv.availableStock >= item.quantityRequested ? 'available' : 'shortage';
+            }
+          }
+          await linkedOrder.save({ session });
+        }
+      }
+
       const now = new Date();
       pr.status = 'received';
       pr.receivedAt = now;
