@@ -34,6 +34,10 @@ const OrderSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Source message makes AI-proposed orders idempotent across webhook retries.
+    sourceMessageId: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
+    requestedDeliveryDate: { type: String, trim: true, default: null },
+
     // Extracted line-items from the order email.
     // Each item ties to an Inventory SKU/product and a quantity requested.
     items: [
@@ -49,6 +53,8 @@ const OrderSchema = new mongoose.Schema(
         unit: { type: String, trim: true, default: 'pcs' },
         // Stored reference to the Inventory _id if resolved, for audit.
         inventoryId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        availableStockAtProposal: { type: Number, min: 0, default: null },
+        stockStatus: { type: String, enum: ['available', 'shortage', 'unmatched'], default: 'unmatched' },
       },
     ],
 
@@ -85,6 +91,7 @@ const OrderSchema = new mongoose.Schema(
 // Index for fast tenant-scoped queries.
 OrderSchema.index({ userId: 1, status: 1 });
 OrderSchema.index({ userId: 1, status: 'proposed' });
+OrderSchema.index({ userId: 1, sourceMessageId: 1 }, { unique: true, partialFilterExpression: { sourceMessageId: { $type: 'objectId' } } });
 
 // Method: advance status with history logging.
 OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
@@ -124,23 +131,33 @@ OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
 };
 
 /** Static: create a proposed order from analyzed email line-items. */
-OrderSchema.statics.createFromEmail = async function (userId, lineItems) {
+OrderSchema.statics.createFromEmail = async function (userId, lineItems, metadata = {}) {
   const Inventory = mongoose.model('Inventory');
   const resolvedItems = [];
   for (const li of lineItems) {
     let inventoryId = null;
-    const query = { userId, isActive: true };
+    const quantity = Number(li.quantityRequested);
+    if (!Number.isInteger(quantity) || quantity < 1) throw new Error(`Invalid quantity for ${li.productName || 'order item'}.`);
+    const query = { userId, isActive: { $ne: false } };
     if (li.sku) query.sku = li.sku;
     else query.$or = [{ name: li.productName }, { aliases: li.productName }];
     const inv = await Inventory.findOne(query);
     if (inv) inventoryId = inv._id;
     resolvedItems.push({
       productName: li.productName, sku: li.sku || null,
-      quantityRequested: li.quantityRequested, unit: li.unit || 'pcs', inventoryId,
+      quantityRequested: quantity, unit: li.unit || 'pcs', inventoryId,
+      availableStockAtProposal: inv ? Number(inv.availableStock || 0) : null,
+      stockStatus: !inv ? 'unmatched' : Number(inv.availableStock || 0) >= quantity ? 'available' : 'shortage',
     });
   }
   const order = new this({
     userId, status: 'proposed', items: resolvedItems,
+    sourceMessageId: metadata.sourceMessageId || null,
+    requestedDeliveryDate: metadata.requestedDeliveryDate || null,
+    recipientName: metadata.recipientName || null,
+    recipientEmail: metadata.recipientEmail || null,
+    shippingAddress: metadata.shippingAddress || null,
+    history: [{ action: 'proposed', fromStatus: null, toStatus: 'proposed', changedBy: 'AI analysis', note: 'Proposed from an inbound customer message; owner approval required.', at: new Date() }],
     totalItems: resolvedItems.length,
     totalQuantity: resolvedItems.reduce((sum, item) => sum + item.quantityRequested, 0),
   });
