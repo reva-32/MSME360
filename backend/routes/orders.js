@@ -151,7 +151,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
             isActive: { $ne: false },
             availableStock: { $gte: item.quantityRequested },
           },
-          { $inc: { availableStock: -item.quantityRequested, stockLevel: -item.quantityRequested } },
+          { $inc: { availableStock: -item.quantityRequested } },
           { session, new: true }
         );
 
@@ -170,6 +170,8 @@ router.post('/:id/confirm', protect, async (req, res) => {
           };
           throw error;
         }
+
+        await Inventory.updateOne({ _id: item.inventoryId, userId: req.userId }, { $set: { stockLevel: updated.availableStock } }, { session });
 
         await StockMovement.create([{
           userId: req.userId,
@@ -268,7 +270,7 @@ router.post('/:id/cancel', protect, async (req, res) => {
         for (const item of requirements) {
           const updated = await Inventory.findOneAndUpdate(
             { _id: item.inventoryId, userId: req.userId, isActive: { $ne: false } },
-            { $inc: { availableStock: item.quantityRequested, stockLevel: item.quantityRequested } },
+            { $inc: { availableStock: item.quantityRequested } },
             { session, new: true }
           );
           if (!updated) {
@@ -276,6 +278,7 @@ router.post('/:id/cancel', protect, async (req, res) => {
             error.statusCode = 409;
             throw error;
           }
+          await Inventory.updateOne({ _id: item.inventoryId, userId: req.userId }, { $set: { stockLevel: updated.availableStock } }, { session });
           await StockMovement.create([{
             userId: req.userId,
             inventoryId: item.inventoryId,
@@ -568,6 +571,8 @@ router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
         error.statusCode = 409;
         throw error;
       }
+
+      await Inventory.updateOne({ _id: pr.inventoryId, userId: req.userId }, { $set: { stockLevel: updatedInv.availableStock } }, { session });
 
       // Refresh the originating proposed order's stock snapshot so the
       // owner can approve it after the replenishment arrives.
