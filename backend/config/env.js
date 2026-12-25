@@ -37,6 +37,8 @@ const env = {
   googlePubsubTopic: readEnv('GOOGLE_PUBSUB_TOPIC', 'GMAIL_PUBSUB_TOPIC'),
   googlePubsubAudience: readEnv('GOOGLE_PUBSUB_AUDIENCE', 'GMAIL_PUBSUB_AUDIENCE'),
   googlePubsubToken: readEnv('GOOGLE_PUBSUB_TOKEN', 'GMAIL_PUBSUB_TOKEN'),
+  googleSheetsWebhookSecret: readEnv('GOOGLE_SHEETS_WEBHOOK_SECRET'),
+  gmailMaintenanceSecret: readEnv('GMAIL_MAINTENANCE_SECRET'),
 
   // Meta (WhatsApp / Messenger / Instagram)
   metaAppId: readEnv('META_APP_ID', 'FACEBOOK_APP_ID'),
