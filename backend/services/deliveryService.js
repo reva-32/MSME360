@@ -5,6 +5,9 @@ const defaultUserModel = require('../models/user');
 const defaultMessageModel = require('../models/Message');
 const defaultEventModel = require('../models/DecisionEvent');
 
+const CUSTOM_DELIVERY_HEADER = 'X-MSME360-Delivery-Key';
+const GMAIL_ACCEPTANCE = 'gmail_api_accepted';
+
 /**
  * Phase 4: the single outbound-reply delivery service.
  *
