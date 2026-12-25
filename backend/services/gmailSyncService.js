@@ -350,6 +350,36 @@ async function createDecisionEvent(deps, tenantId, messageId, message, classific
   return { duplicate: Boolean(result?.duplicate), event: result?.event || null };
 }
 
+async function enqueueAttachmentOcrJobs(deps, tenantId, messageId, attachments = []) {
+  // Production queue only: injected unit-test models must stay isolated.
+  if (deps.Message !== Message || mongoose.connection.readyState !== 1) return [];
+  const supported = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/tiff', 'application/pdf']);
+  const candidates = (Array.isArray(attachments) ? attachments : []).filter((file) =>
+    file?.attachmentId && supported.has(String(file.mimeType || '').toLowerCase())
+    && Number(file.size || 0) <= 10 * 1024 * 1024
+  );
+  if (!candidates.length) return [];
+  const worker = deps.jobWorker || require('./jobWorker');
+  const queued = [];
+  for (const file of candidates) {
+    const key = `gmail_attachment_ocr:${tenantId}:${messageId}:${file.attachmentId}`;
+    const result = await worker.enqueueJob({
+      type: 'gmail_attachment_ocr',
+      payload: {
+        tenantId: String(tenantId),
+        messageId: String(messageId),
+        attachmentId: String(file.attachmentId),
+        filename: String(file.filename || 'attachment').slice(0, 180),
+        mimeType: String(file.mimeType || 'application/octet-stream'),
+      },
+      dedupeKey: key,
+      runAt: new Date(),
+    });
+    queued.push({ attachmentId: file.attachmentId, created: Boolean(result.created) });
+  }
+  return queued;
+}
+
 async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
   const id = String(messageId);
 
@@ -368,6 +398,7 @@ async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
   if (existingMessage && existingEvent) {
     if (existingMessage.status !== 'filtered') {
       await enqueueReplyDraft(deps, tenantId, id);
+      await enqueueAttachmentOcrJobs(deps, tenantId, id, existingMessage.attachments);
     }
     return {
       duplicate: true,
@@ -399,6 +430,7 @@ async function saveMessage(deps, tenantId, messageId, tenantDoc = null) {
         tenantDoc
       );
       await enqueueReplyDraft(deps, tenantId, id);
+      await enqueueAttachmentOcrJobs(deps, tenantId, id, existingMessage.attachments);
     } catch (err) {
       err.messageId = id;
       throw err;
@@ -499,6 +531,7 @@ let savedMessage;
         return { duplicate: true, messageId: id, filtered: false };
       }
       await enqueueReplyDraft(deps, tenantId, id);
+      await enqueueAttachmentOcrJobs(deps, tenantId, id, messageFields.attachments);
     } catch (err) {
       err.messageId = id;
       throw err;
