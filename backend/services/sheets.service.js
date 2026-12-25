@@ -17,7 +17,7 @@ function getAuth() {
       credentials: {
         project_id: process.env.GOOGLE_PROJECT_ID,
         client_email: clientEmail,
-        private_key: privateKey.replace(/\\n/g, '\n'),
+        private_key: normalizePrivateKey(privateKey),
       },
       scopes,
     });
