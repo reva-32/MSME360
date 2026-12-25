@@ -28,14 +28,14 @@ export default function InventoryPage() {
   const importCsv=async(file?:File)=>{
     if(!file)return;if(!file.name.toLowerCase().endsWith(".csv")){toast.error("Choose a CSV file.");return;}
     setImporting(true);try{const csv=await file.text();const r=await apiFetch<any>("/inventory/import",{method:"POST",body:JSON.stringify({csv})});
-      if(r.error)toast.error(r.error);else{toast.success(`Imported ${r.data?.total||0} products (${r.data?.created||0} new, ${r.data?.updated||0} updated).`);await load();}
+      if(r.error)toast.error(r.error);else{toast.success(`Imported ${r.data?.total||0} products (${r.data?.created||0} new, ${r.data?.updated||0} updated).`);if(r.data?.sheetsSync?.error)toast.error(`Google Sheets needs attention: ${r.data.sheetsSync.error}`);await load();}
     }finally{setImporting(false);if(fileRef.current)fileRef.current.value="";}
   };
   const connect=async()=>{setSaving(true);const r=await apiFetch<any>("/inventory/sheets/connect",{method:"PUT",body:JSON.stringify({spreadsheetId:sheetId})});if(r.error)toast.error(r.error);else{toast.success("Google Sheet connected.");await load();}setSaving(false);};
   const saveItem=async(item:Item)=>{
     const draft=edits[item._id]||{stock:String(item.availableStock),price:String(item.price||0),reorder:item.reorderLevel==null?"":String(item.reorderLevel)};
     const result=await apiFetch<any>(`/inventory/${item._id}`,{method:"PATCH",body:JSON.stringify({availableStock:Number(draft.stock),price:Number(draft.price),reorderLevel:draft.reorder===""?null:Number(draft.reorder)})});
-    if(result.error)toast.error(result.error);else{toast.success("Inventory updated.");setEdits(current=>{const next={...current};delete next[item._id];return next;});await load();}
+    if(result.error)toast.error(result.error);else{toast.success("Inventory updated.");if(result.data?.sheetsSync?.error)toast.error(`Google Sheets needs attention: ${result.data.sheetsSync.error}`);setEdits(current=>{const next={...current};delete next[item._id];return next;});await load();}
   };
   const sync=async(direction:"push"|"pull")=>{setSyncing(direction);const r=await apiFetch<any>(`/inventory/sheets/${direction}`,{method:"POST"});if(r.error)toast.error(r.error);else{toast.success(direction==="push"?"Inventory pushed to Sheets.":"Inventory imported from Sheets.");await load();}setSyncing("");};
   const low=items.filter(i=>i.reorderLevel!=null&&i.availableStock<=Number(i.reorderLevel)).length;
