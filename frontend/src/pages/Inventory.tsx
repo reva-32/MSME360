@@ -15,6 +15,7 @@ export default function InventoryPage() {
   const [sheetId,setSheetId]=useState(""),[sheetConfigured,setSheetConfigured]=useState(false),[sheetConnected,setSheetConnected]=useState(false);
   const [saving,setSaving]=useState(false),[syncing,setSyncing]=useState("");
   const [sheetLastSynced,setSheetLastSynced]=useState<string|null>(null);
+  const [sheetConflict,setSheetConflict]=useState(false);
   const [edits,setEdits]=useState<Record<string,{stock:string;price:string;reorder:string}>>({});
   const fileRef=useRef<HTMLInputElement>(null);
   const load=useCallback(async()=>{
@@ -37,7 +38,7 @@ export default function InventoryPage() {
     const result=await apiFetch<any>(`/inventory/${item._id}`,{method:"PATCH",body:JSON.stringify({availableStock:Number(draft.stock),price:Number(draft.price),reorderLevel:draft.reorder===""?null:Number(draft.reorder)})});
     if(result.error)toast.error(result.error);else{toast.success("Inventory updated.");if(result.data?.sheetsSync?.error)toast.error(`Google Sheets needs attention: ${result.data.sheetsSync.error}`);setEdits(current=>{const next={...current};delete next[item._id];return next;});await load();}
   };
-  const sync=async(direction:"push"|"pull")=>{setSyncing(direction);const r=await apiFetch<any>(`/inventory/sheets/${direction}`,{method:"POST"});if(r.error)toast.error(r.error);else{toast.success(direction==="push"?"Inventory pushed to Sheets.":"Inventory imported from Sheets.");await load();}setSyncing("");};
+  const sync=async(direction:"push"|"pull",resolveConflict=false)=>{setSyncing(direction);const r=await apiFetch<any>(`/inventory/sheets/${direction}`,{method:"POST",body:JSON.stringify({resolveConflict})});if(r.error){toast.error(r.error);if(r.error.toLowerCase().includes("both mongodb")||r.error.toLowerCase().includes("unsynced edits"))setSheetConflict(true);}else{toast.success(resolveConflict?(direction==="push"?"App inventory published; conflict resolved.":"Sheet inventory imported; conflict resolved."):(direction==="push"?"Inventory pushed to Sheets.":"Inventory imported from Sheets."));setSheetConflict(false);await load();}setSyncing("");};
   const low=items.filter(i=>i.reorderLevel!=null&&i.availableStock<=Number(i.reorderLevel)).length;
   const out=items.filter(i=>i.availableStock<=0).length;
   return <AppLayout title="Inventory"><div className="mx-auto max-w-6xl space-y-6 pb-10">
@@ -49,6 +50,7 @@ export default function InventoryPage() {
       {!sheetConfigured&&<p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Sheets service credentials are not configured. Add GOOGLE_CLIENT_EMAIL and GOOGLE_PRIVATE_KEY to the backend environment.</p>}
       <div className="flex flex-col gap-2 sm:flex-row"><Input value={sheetId} onChange={e=>setSheetId(e.target.value)} placeholder="Google spreadsheet ID"/><Button onClick={()=>void connect()} disabled={!sheetConfigured||!sheetId.trim()||saving}>{saving?"Connecting…":"Connect sheet"}</Button></div>
       {sheetConnected&&<div className="flex gap-2"><Button variant="outline" onClick={()=>void sync("pull")} disabled={!!syncing}>{syncing==="pull"?"Importing…":"Pull from Sheets"}</Button><Button onClick={()=>void sync("push")} disabled={!!syncing}>{syncing==="push"?"Pushing…":"Push to Sheets"}</Button></div>}
+      {sheetConflict&&<div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900"><p className="font-semibold">Both copies changed since the last sync.</p><p className="mt-1 text-xs">Choose which copy should become the source of truth. This overwrites the other copy and updates the sync baseline.</p><div className="mt-2 flex flex-wrap gap-2"><Button size="sm" onClick={()=>void sync("push",true)} disabled={!!syncing}>Use app inventory</Button><Button size="sm" variant="outline" onClick={()=>void sync("pull",true)} disabled={!!syncing}>Use Google Sheets</Button></div></div>}
       <p className="text-xs text-muted-foreground">Enable Google Sheets API in Google Cloud and share the spreadsheet with the service-account email as Editor. MongoDB remains the system of record. Two-sided edits are detected and blocked instead of silently overwriting data.</p>{sheetLastSynced&&<p className="text-xs text-muted-foreground">Last successful sync: {new Date(sheetLastSynced).toLocaleString()}</p>}
     </GlassCard>
     <GlassCard hover={false} className="overflow-hidden p-0"><div className="border-b p-4"><h2 className="font-semibold">Product catalogue</h2><p className="text-sm text-muted-foreground">Import CSV to give the agent business-specific product and stock knowledge.</p></div>
