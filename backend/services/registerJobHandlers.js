@@ -6,6 +6,7 @@
  */
 const replyDraftService = require('./replyDraftService');
 const gmailAttachmentOcrService = require('./gmailAttachmentOcrService');
+const sheetsSyncService = require('./sheetsSyncService');
 
 function registerJobHandlers(worker) {
   if (!worker || typeof worker.registerHandler !== 'function') {
@@ -22,6 +23,13 @@ function registerJobHandlers(worker) {
       actor: 'MSME-360 Gmail AI agent',
     });
   });
+  worker.registerHandler('sheets_inventory_pull', async (payload) => {
+    if (!payload || !payload.tenantId) {
+      throw new Error('sheets_inventory_pull job requires tenantId.');
+    }
+    return sheetsSyncService.pullTenantInventory(payload.tenantId);
+  });
+
   worker.registerHandler('gmail_attachment_ocr', async (payload) => {
     if (!payload || !payload.tenantId || !payload.messageId || !payload.attachmentId) {
       throw new Error('gmail_attachment_ocr job requires tenantId, messageId and attachmentId.');
