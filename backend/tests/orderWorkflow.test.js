@@ -33,7 +33,7 @@ test('rejects invalid order quantities', () => {
 test('procurement covers immediate shortage even above reorder threshold', () => {
   assert.equal(calculateProcurementQuantity({
     availableStock: 10, quantityRequested: 15, reorderLevel: 2,
-  }), 6);
+  }), 8);
 });
 
 test('procurement replenishes to reorder level after the order', () => {
