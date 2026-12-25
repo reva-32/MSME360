@@ -447,6 +447,10 @@ router.post('/purchase-requests/:id/approve', protect, async (req, res) => {
     const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
     if (!pr) return sendError(res, 404, 'Purchase request not found.');
 
+    if (pr.status !== 'proposed') {
+      return sendError(res, 409, `Cannot approve purchase request in "${pr.status}" status.`);
+    }
+
     // Ensure only one open request per vendorItem is approved – if another is
     // already approved, reject the new one or abort.
     const existing = await PurchaseRequest.findOneOpenPerVendorItem(
@@ -458,7 +462,7 @@ router.post('/purchase-requests/:id/approve', protect, async (req, res) => {
     }
 
     // Advance status.
-    await pr.advanceStatus('approved', req.userEmail || String(req.userId), 'Purchase request approved by owner.');
+    await pr.advanceStatus('approved', req.userId, 'Purchase request approved by owner.');
 
     return res.status(200).json({
       success: true,
@@ -478,6 +482,9 @@ router.post('/purchase-requests/:id/reject', protect, async (req, res) => {
     const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
     if (!pr) return sendError(res, 404, 'Purchase request not found.');
 
+    if (pr.status !== 'proposed') {
+      return sendError(res, 409, `Cannot reject purchase request in "${pr.status}" status.`);
+    }
     await pr.advanceStatus('cancelled', req.userEmail || String(req.userId), 'Purchase request rejected by owner.');
 
     return res.status(200).json({
