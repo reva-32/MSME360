@@ -68,6 +68,20 @@ const PurchaseRequestSchema = new mongoose.Schema(
     receivedAt: { type: Date, default: null },
     cancelledAt: { type: Date, default: null },
 
+    supplierTracking: {
+      carrier: { type: String, trim: true, default: null },
+      trackingNumber: { type: String, trim: true, default: null },
+      trackingUrl: { type: String, trim: true, default: null },
+      status: { type: String, enum: ['not_shipped', 'label_created', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'exception'], default: 'not_shipped' },
+      estimatedDelivery: { type: Date, default: null },
+      updatedAt: { type: Date, default: null },
+      events: [{
+        status: { type: String, required: true },
+        note: { type: String, trim: true, default: '' },
+        at: { type: Date, default: Date.now },
+      }],
+    },
+
     // Audit history.
     history: [
       {
