@@ -8,7 +8,8 @@ const Inventory = require('../models/inventory');
 const StockMovement = require('../models/StockMovement');
 const PurchaseRequest = require('../models/PurchaseRequest');
 const VendorItem = require('../models/VendorItem');
-const { rankVendors, getTopVendor, hasFullVendorData } = require('../services/vendorRanking');
+const { rankVendors } = require('../services/vendorRanking');
+const { calculateOrderRequirements, calculateProcurementQuantity } = require('../services/orderWorkflow');
 
 const router = express.Router();
 
@@ -113,126 +114,104 @@ router.patch('/:id', protect, async (req, res) => {
   }
 });
 
-// POST /api/orders/:id/confirm - confirm order and atomically deduct stock
+// POST /api/orders/:id/confirm - confirm order and deduct stock exactly once.
 router.post('/:id/confirm', protect, async (req, res) => {
+  let session;
   try {
-    const { id } = req.params;
+    if (!mongoose.isValidObjectId(req.params.id)) return sendError(res, 400, 'Invalid order ID.');
+    session = await mongoose.startSession();
+    let confirmedOrder;
 
-    const order = await Order.findOne({ _id: id, userId: req.userId });
-    if (!order) return sendError(res, 404, 'Order not found.');
-
-    if (order.status !== 'proposed') {
-      return sendError(res, 409, `Cannot confirm order in "${order.status}" status. Only "proposed" orders may be confirmed.`);
-    }
-
-    // Try transaction first; fall back to best-effort if unsupported.
-    let transactionSupported = true;
-    let session;
-    try {
-      session = await Order.mongoose.startSession();
-      session.startTransaction();
-      // Run stock validation inside the transaction.
-      for (const item of order.items) {
-        if (!item.inventoryId) continue;
-        const Inv = mongoose.model('Inventory');
-        const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId }).session(session);
-        if (!inv) {
-          throw new Error(`Inventory record not found for SKU: ${item.sku}`);
-        }
-        if (inv.availableStock < item.quantityRequested) {
-          throw new Error(
-            `Insufficient stock for ${item.productName} (SKU: ${item.sku}), requested ${item.quantityRequested}, available ${inv.availableStock}`
-          );
-        }
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: req.params.id, userId: req.userId }).session(session);
+      if (!order) {
+        const error = new Error('Order not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      if (order.status !== 'proposed') {
+        const error = new Error(`Cannot confirm order in "${order.status}" status. Only proposed orders may be confirmed.`);
+        error.statusCode = 409;
+        throw error;
       }
 
-      // Atomically deduct stock and create StockMovement logs.
-      for (const item of order.items) {
-        if (!item.inventoryId) continue;
-        const Inv = mongoose.model('Inventory');
-        await Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId },
+      const { requirements, unresolved } = calculateOrderRequirements(order.items);
+      if (unresolved.length) {
+        const error = new Error('Some order products are not matched to inventory. Review and match every item before approval.');
+        error.statusCode = 409;
+        error.details = { unresolved };
+        throw error;
+      }
+
+      for (const item of requirements) {
+        const updated = await Inventory.findOneAndUpdate(
+          {
+            _id: item.inventoryId,
+            userId: req.userId,
+            isActive: { $ne: false },
+            availableStock: { $gte: item.quantityRequested },
+          },
           { $inc: { availableStock: -item.quantityRequested } },
           { session, new: true }
         );
-        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId }).session(session);
-        await StockMovement.create({
-          userId: req.userId,
-          inventoryId: item.inventoryId,
-          quantityDelta: -item.quantityRequested,
-          orderId: order._id,
-          description: `Order #${order._id} confirmed - deducted ${item.quantityRequested} ${item.unit || 'pcs'} for ${item.productName}`,
-          stockBefore: newStock.availableStock + item.quantityRequested,
-          stockAfter: newStock.availableStock,
-        });
-      }
 
-      // Advance order status to confirmed.
-      await order.advanceStatus('confirmed', req.userEmail || String(req.userId), 'Order confirmed and stock deducted.');
-
-      await session.commitTransaction();
-      session.endSession();
-
-      return res.status(200).json({
-        success: true,
-        data: order,
-        message: 'Order confirmed. Stock deducted. Use /fulfill to mark as fulfilled.',
-      });
-    } catch (txErr) {
-      // Transaction failed or unsupported – run best-effort fallback.
-      if (session) {
-        try { await session.abortTransaction(); } catch (_) {}
-        try { session.endSession(); } catch (_) {}
-        transactionSupported = false;
-      }
-      if (txErr && txErr.message && txErr.message.includes('startSession')) {
-        transactionSupported = false;
-      }
-    }
-
-    // Best-effort fallback (no full transaction).
-    if (!transactionSupported) {
-      // Validate stock per item.
-      for (const item of order.items) {
-        if (!item.inventoryId) continue;
-        const Inv = mongoose.model('Inventory');
-        const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId });
-        if (!inv || inv.availableStock < item.quantityRequested) {
-          return sendError(res, 400, 'Stock validation failed.', {
-            errors: [`Insufficient stock for ${item.productName} (SKU: ${item.sku})`],
-          });
+        if (!updated) {
+          const current = await Inventory.findOne({
+            _id: item.inventoryId, userId: req.userId,
+          }).session(session).lean();
+          const error = new Error(current
+            ? `Insufficient stock for ${item.productName}. Requested ${item.quantityRequested}, available ${current.availableStock || 0}.`
+            : `Inventory record not found for ${item.productName}.`);
+          error.statusCode = 409;
+          error.details = {
+            inventoryId: item.inventoryId,
+            requested: item.quantityRequested,
+            available: current ? Number(current.availableStock || 0) : 0,
+          };
+          throw error;
         }
-      }
-      // Deduct stock per item and log.
-      for (const item of order.items) {
-        if (!item.inventoryId) continue;
-        const Inv = mongoose.model('Inventory');
-        await Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId }, {
-          $inc: { availableStock: -item.quantityRequested },
-        });
-        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId });
-        await StockMovement.create({
+
+        await StockMovement.create([{
           userId: req.userId,
           inventoryId: item.inventoryId,
           quantityDelta: -item.quantityRequested,
           orderId: order._id,
-          description: `Order #${order._id} confirmed - deducted ${item.quantityRequested} pcs for ${item.productName}`,
-          stockBefore: item.quantityRequested,
-          stockAfter: newStock.availableStock,
-        });
+          description: `Order #${order._id} approved; deducted ${item.quantityRequested} for ${item.productName}`,
+          stockBefore: updated.availableStock + item.quantityRequested,
+          stockAfter: updated.availableStock,
+        }], { session });
       }
-      await order.advanceStatus('confirmed', req.userEmail || String(req.userId), 'Order confirmed (best-effort).');
-      return res.status(200).json({
-        success: true,
-        data: order,
-        message: 'Order confirmed (best-effort). Stock deducted.',
+
+      order.status = 'confirmed';
+      order.confirmedAt = new Date();
+      order.history.push({
+        action: 'confirmed',
+        fromStatus: 'proposed',
+        toStatus: 'confirmed',
+        changedBy: req.userEmail || String(req.userId),
+        note: 'Owner-approved order; inventory deducted in transaction.',
+        at: new Date(),
       });
-    }
+      await order.save({ session });
+      confirmedOrder = order;
+    });
+
+    return res.status(200).json({
+      success: true,
+      data: confirmedOrder,
+      message: 'Order approved. Inventory has been deducted.',
+    });
   } catch (err) {
-    return sendError(res, 500, 'Failed to confirm order.', { error: err.message });
+    const status = err.statusCode || (err.message && /transaction|replica set|mongos/i.test(err.message) ? 503 : 500);
+    return sendError(res, status, status === 503
+      ? 'Safe stock confirmation requires MongoDB transaction support. No stock changes were committed.'
+      : (err.message || 'Failed to confirm order.'), err.details ? { details: err.details } : {});
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
-// POST /api/orders/:id/fulfill - mark order as fulfilled
+//// POST /api/orders/:id/fulfill - mark order as fulfilled
 router.post('/:id/fulfill', protect, async (req, res) => {
   try {
     const { id } = req.params;
