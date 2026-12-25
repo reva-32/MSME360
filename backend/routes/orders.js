@@ -490,58 +490,79 @@ router.post('/purchase-requests/:id/reject', protect, async (req, res) => {
   }
 });
 
-// POST /api/purchase-requests/:id/receive - mark goods received (increase inventory exactly once)
+// POST /api/purchase-requests/:id/receive - receive goods exactly once.
 router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
+  let session;
   try {
-    const { id } = req.params;
+    if (!mongoose.isValidObjectId(req.params.id)) return sendError(res, 400, 'Invalid purchase request ID.');
+    session = await mongoose.startSession();
+    let result;
 
-    const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
-    if (!pr) return sendError(res, 404, 'Purchase request not found.');
+    await session.withTransaction(async () => {
+      const pr = await PurchaseRequest.findOne({
+        _id: req.params.id, userId: req.userId,
+      }).session(session);
+      if (!pr) {
+        const error = new Error('Purchase request not found.');
+        error.statusCode = 404;
+        throw error;
+      }
+      if (pr.status !== 'approved' || pr.receivedAt) {
+        const error = new Error(`Cannot receive goods for purchase request in "${pr.status}" status.`);
+        error.statusCode = 409;
+        throw error;
+      }
 
-    // Only process if status is 'approved' and not yet received.
-    if (pr.status !== 'approved') {
-      return sendError(res, 409, `Cannot receive goods for purchase request in "${pr.status}" status.`);
-    }
+      const updatedInv = await Inventory.findOneAndUpdate(
+        { _id: pr.inventoryId, userId: req.userId, isActive: { $ne: false } },
+        { $inc: { availableStock: pr.quantityRequested, stockLevel: pr.quantityRequested } },
+        { session, new: true }
+      );
+      if (!updatedInv) {
+        const error = new Error('The linked inventory item no longer exists.');
+        error.statusCode = 409;
+        throw error;
+      }
 
-    // Check if already received (defensive – the unique index should prevent double‑count, but we guard here).
-    if (pr.receivedAt) {
-      return sendError(res, 409, 'Goods have already been received for this purchase request.');
-    }
+      const now = new Date();
+      pr.status = 'received';
+      pr.receivedAt = now;
+      pr.history.push({
+        action: 'received',
+        fromStatus: 'approved',
+        toStatus: 'received',
+        changedBy: req.userEmail || String(req.userId),
+        note: 'Goods received and inventory updated.',
+        at: now,
+      });
+      await pr.save({ session });
 
-    // Increase inventory availableStock exactly once.
-    const Inv = mongoose.model('Inventory');
-    await Inventory.findOneAndUpdate({ _id: pr.inventoryId, userId: req.userId }, {
-      $inc: { availableStock: pr.quantityRequested },
+      await StockMovement.create([{
+        userId: req.userId,
+        inventoryId: pr.inventoryId,
+        purchaseRequestId: pr._id,
+        orderId: pr.orderId || null,
+        quantityDelta: pr.quantityRequested,
+        description: `Purchase request #${pr._id} received – increased stock by ${pr.quantityRequested} for ${updatedInv.name}`,
+        stockBefore: updatedInv.availableStock - pr.quantityRequested,
+        stockAfter: updatedInv.availableStock,
+      }], { session });
+
+      result = { purchaseRequest: pr, inventory: updatedInv };
     });
-    const updatedInv = await Inv.findOne({ _id: pr.inventoryId, userId: req.userId });
-
-    // Log the stock movement.
-    await StockMovement.create({
-      userId: req.userId,
-      inventoryId: pr.inventoryId,
-      quantityDelta: pr.quantityRequested,
-      purchaseRequestId: pr._id,
-      orderId: pr.orderId || null,
-      description: `Purchase request #${pr._id} received – increased stock by ${pr.quantityRequested} ${updatedInv.unit || 'pcs'} for ${updatedInv.name}`,
-      stockBefore: updatedInv.availableStock - pr.quantityRequested,
-      stockAfter: updatedInv.availableStock,
-    });
-
-    // Advance purchase request status to 'received'.
-    await pr.advanceStatus('received', req.userEmail || String(req.userId), 'Goods received and inventory updated.');
-
-    // Optionally update vendor delivery history – here we just log a note;
-    // a full implementation would update the linked VendorItem's deliverySpeedScore.
-    // For now, we just acknowledge.
 
     return res.status(200).json({
       success: true,
-      data: { purchaseRequest: pr, inventory: updatedInv },
-      message: 'Goods received. Inventory updated.',
+      data: result,
+      message: 'Goods received. Inventory updated exactly once.',
     });
   } catch (err) {
-    return sendError(res, 500, 'Failed to receive goods.', { error: err.message });
+    const status = err.statusCode || (err.message && /transaction|replica set|mongos/i.test(err.message) ? 503 : 500);
+    return sendError(res, status, status === 503
+      ? 'Safe goods receipt requires MongoDB transaction support. No stock changes were committed.'
+      : (err.message || 'Failed to receive goods.'));
+  } finally {
+    if (session) await session.endSession();
   }
 });
-
 module.exports = router;
