@@ -180,6 +180,7 @@ const SmartInbox = () => {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState<"all" | "high" | "medium" | "low">("all");
 
   const loadConversations = async (preferredId?: string | null) => {
     setLoading(true);
@@ -221,6 +222,7 @@ const SmartInbox = () => {
     return conversations.filter((conversation) => {
       if (filter !== "all" && conversation.provider !== filter) return false;
       if (unreadOnly && conversation.unreadCount === 0) return false;
+      if (priorityFilter !== "all" && !conversation.messages.some((message) => String(message.content.priority || "").toLowerCase() === priorityFilter)) return false;
       if (!query) return true;
       const searchable = [
         conversation.customer.name,
@@ -232,7 +234,7 @@ const SmartInbox = () => {
       ].join(" ").toLowerCase();
       return searchable.includes(query);
     });
-  }, [conversations, filter, searchQuery, unreadOnly]);
+  }, [conversations, filter, searchQuery, unreadOnly, priorityFilter]);
 
   const selected = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedId) || null,
@@ -525,6 +527,17 @@ const SmartInbox = () => {
             placeholder="Search customer, subject or message…"
             className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary/20"
           />
+          <select
+            aria-label="Filter by message priority"
+            value={priorityFilter}
+            onChange={(event) => setPriorityFilter(event.target.value as "all" | "high" | "medium" | "low")}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-muted-foreground"
+          >
+            <option value="all">All priorities</option>
+            <option value="high">High priority</option>
+            <option value="medium">Medium priority</option>
+            <option value="low">Low priority</option>
+          </select>
           <button
             type="button"
             aria-pressed={unreadOnly}
