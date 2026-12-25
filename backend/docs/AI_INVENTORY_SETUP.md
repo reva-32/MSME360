@@ -33,7 +33,7 @@ Open **Orders & Procurement** in the app to review the product matches and stock
 
 For a proposed order with a shortage, **Plan procurement** calculates the immediate shortage plus any configured reorder buffer and ranks the tenant's matching vendor items. The owner approves the purchase request. After physically checking the supplier delivery, use **Mark goods received**; inventory and the receipt history are updated in one transaction. The originating proposed order's stock snapshot is refreshed after receipt.
 
-Supplier and customer shipment tracking is not connected to carrier APIs yet. Customer fulfillment is currently a manual owner action. MongoDB transaction support is required for safe approval, cancellation and receipt operations; the API fails closed rather than using a non-transactional stock fallback.
+Owner shipment tracking is available on confirmed/fulfilled customer orders and approved/received supplier purchase requests. Enter the carrier, tracking/AWB number, HTTPS tracking page, estimated delivery and status; each status change is retained in a timeline. Carrier polling/webhook adapters are not configured yet, so status updates remain owner-maintained and are not represented as live carrier scans. Customer fulfillment and supplier goods-received confirmation remain owner actions. MongoDB transaction support is required for safe approval, cancellation and receipt operations; the API fails closed rather than using a non-transactional stock fallback.
 
 ## OCR
 OCR is for images and scanned documents; ordinary email bodies should go directly to the message analyzer. The existing OCR route is retained.
