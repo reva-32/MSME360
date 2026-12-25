@@ -5,7 +5,6 @@
  * Keep this shared by the API server, dedicated worker and one-shot scheduler.
  */
 const replyDraftService = require('./replyDraftService');
-const gmailAttachmentOcrService = require('./gmailAttachmentOcrService');
 const sheetsSyncService = require('./sheetsSyncService');
 
 function registerJobHandlers(worker) {
@@ -34,7 +33,8 @@ function registerJobHandlers(worker) {
     if (!payload || !payload.tenantId || !payload.messageId || !payload.attachmentId) {
       throw new Error('gmail_attachment_ocr job requires tenantId, messageId and attachmentId.');
     }
-    return gmailAttachmentOcrService.processGmailAttachment(payload);
+    // Load Tesseract/sharp only when an attachment OCR job is actually run.
+    return require('./gmailAttachmentOcrService').processGmailAttachment(payload);
   });
 
 }
