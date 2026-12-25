@@ -10,6 +10,7 @@ import { RefreshCw, ShoppingCart, Truck, PackageCheck, AlertTriangle, ClipboardL
 type OrderItem = {
   _id?: string;
   productName: string;
+  inventoryId?: string | null;
   sku?: string | null;
   quantityRequested: number;
   unit?: string;
@@ -38,6 +39,7 @@ type PurchaseRequest = {
   createdAt?: string;
   receivedAt?: string | null;
 };
+type InventoryOption = { _id: string; name: string; sku?: string | null; availableStock: number };
 type ApiList<T> = { success: boolean; data: T[] };
 
 const statusVariant = (status: string) => {
@@ -49,20 +51,24 @@ const statusVariant = (status: string) => {
 export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [requests, setRequests] = useState<PurchaseRequest[]>([]);
+  const [inventoryOptions, setInventoryOptions] = useState<InventoryOption[]>([]);
+  const [matchSelection, setMatchSelection] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [orderResult, requestResult] = await Promise.all([
+      const [orderResult, requestResult, inventoryResult] = await Promise.all([
         apiFetch<ApiList<Order>>("/orders"),
         apiFetch<ApiList<PurchaseRequest>>("/orders/purchase-requests"),
+        apiFetch<ApiList<InventoryOption>>("/inventory"),
       ]);
       if (orderResult.error) toast.error(orderResult.error);
       else setOrders(orderResult.data?.data || []);
       if (requestResult.error) toast.error(requestResult.error);
       else setRequests(requestResult.data?.data || []);
+      if (!inventoryResult.error) setInventoryOptions(inventoryResult.data?.data || []);
     } finally {
       setLoading(false);
     }
@@ -81,6 +87,39 @@ export default function OrdersPage() {
     }
   };
 
+  const saveMatches = async (order: Order) => {
+    const items = order.items.map((item, index) => ({
+      productName: item.productName,
+      sku: item.sku || null,
+      quantityRequested: item.quantityRequested,
+      unit: item.unit || "pcs",
+      inventoryId: matchSelection[`${order._id}:${index}`] || item.inventoryId || null,
+    }));
+    if (items.some((item) => !item.inventoryId)) {
+      toast.error("Match every product to an inventory item before saving.");
+      return;
+    }
+    setBusy(`match-${order._id}`);
+    try {
+      const result = await apiFetch<any>(`/orders/${order._id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ items }),
+      });
+      if (result.error) toast.error(result.error);
+      else {
+        toast.success("Inventory matches saved.");
+        setMatchSelection((current) => {
+          const next = { ...current };
+          Object.keys(next).filter((key) => key.startsWith(`${order._id}:`)).forEach((key) => delete next[key]);
+          return next;
+        });
+        await load();
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const orderLabel = (order: Order) => order.recipientName || order.recipientEmail || `Order ${order._id.slice(-6)}`;
 
   return (
@@ -92,7 +131,7 @@ export default function OrdersPage() {
               <ShoppingCart className="h-6 w-6 text-primary" />
               <h1 className="text-2xl font-semibold tracking-tight">Orders & Procurement</h1>
             </div>
-            <p className="mt-1 text-sm text-muted-foreground">Review AI-proposed customer orders, approve stock changes and track supplier receipts.</p>
+            <p className="mt-1 text-sm text-muted-foreground">Review AI-extracted customer requests, match products, approve stock changes and track supplier receipts.</p>
           </div>
           <Button variant="outline" onClick={() => void load()} disabled={loading}>
             <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
@@ -100,12 +139,12 @@ export default function OrdersPage() {
         </div>
 
         <section className="space-y-3">
-          <div className="flex items-center gap-2"><ClipboardList className="h-5 w-5" /><h2 className="text-lg font-semibold">Customer orders</h2><Badge variant="secondary">{orders.length}</Badge></div>
+          <div className="flex items-center gap-2"><ClipboardList className="h-5 w-5" /><h2 className="text-lg font-semibold">AI order proposals</h2><Badge variant="secondary">{orders.length}</Badge></div>
           {loading ? <GlassCard className="p-8 text-sm text-muted-foreground">Loading orders…</GlassCard> : orders.length === 0 ? (
             <GlassCard className="p-8 text-center">
               <ShoppingCart className="mx-auto h-8 w-8 text-muted-foreground" />
               <p className="mt-3 font-medium">No proposed orders yet</p>
-              <p className="mt-1 text-sm text-muted-foreground">Complete customer order emails will appear here after AI analysis.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Complete order messages appear here as proposals after AI analysis. Nothing is accepted or deducted until you approve it.</p>
             </GlassCard>
           ) : orders.map((order) => (
             <GlassCard key={order._id} className="space-y-4 p-4 md:p-5">
@@ -124,13 +163,28 @@ export default function OrdersPage() {
                       <td className="py-2"><span className="font-medium">{item.productName}</span>{item.sku ? <span className="ml-2 text-xs text-muted-foreground">{item.sku}</span> : null}</td>
                       <td>{item.quantityRequested} {item.unit || "pcs"}</td>
                       <td>{item.availableStockAtProposal == null ? "—" : item.availableStockAtProposal}</td>
-                      <td>{item.stockStatus === "available" ? <Badge variant="outline">Available</Badge> : item.stockStatus === "shortage" ? <Badge variant="destructive">Shortage</Badge> : <Badge variant="secondary">Unmatched</Badge>}</td>
+                      <td>{item.stockStatus === "unmatched" ? (
+                        <select
+                          aria-label={`Match ${item.productName} to inventory`}
+                          className="h-9 max-w-[240px] rounded-md border bg-background px-2 text-xs"
+                          value={matchSelection[`${order._id}:${index}`] || ""}
+                          onChange={(event) => setMatchSelection((current) => ({ ...current, [`${order._id}:${index}`]: event.target.value }))}
+                        >
+                          <option value="">Select inventory item…</option>
+                          {inventoryOptions.map((option) => <option key={option._id} value={option._id}>{option.name}{option.sku ? ` · ${option.sku}` : ""} ({option.availableStock} available)</option>)}
+                        </select>
+                      ) : item.stockStatus === "available" ? <Badge variant="outline">Available</Badge> : <Badge variant="destructive">Shortage</Badge>}</td>
                     </tr>
                   ))}</tbody>
                 </table>
               </div>
               {order.status === "proposed" ? (
                 <div className="flex flex-wrap gap-2">
+                  {order.items.some((item) => item.stockStatus === "unmatched") ? (
+                    <Button size="sm" variant="outline" onClick={() => void saveMatches(order)} disabled={busy !== null || order.items.some((item, index) => item.stockStatus === "unmatched" && !matchSelection[`${order._id}:${index}`])}>
+                      {busy === `match-${order._id}` ? "Saving…" : "Save product matches"}
+                    </Button>
+                  ) : null}
                   <Button size="sm" onClick={() => void act(`confirm-${order._id}`, `/orders/${order._id}/confirm`, "Order approved and stock deducted.")} disabled={busy !== null || order.items.some((item) => item.stockStatus === "unmatched")}>
                     {busy === `confirm-${order._id}` ? "Approving…" : "Approve order"}
                   </Button>
