@@ -1,0 +1,179 @@
+import { useCallback, useEffect, useState } from "react";
+import { AppLayout } from "@/components/AppLayout";
+import { GlassCard } from "@/components/ui/glass-card";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { apiFetch } from "@/lib/api";
+import { toast } from "sonner";
+import { RefreshCw, ShoppingCart, Truck, PackageCheck, AlertTriangle, ClipboardList } from "lucide-react";
+
+type OrderItem = {
+  _id?: string;
+  productName: string;
+  sku?: string | null;
+  quantityRequested: number;
+  unit?: string;
+  availableStockAtProposal?: number | null;
+  stockStatus?: "available" | "shortage" | "unmatched";
+};
+type Order = {
+  _id: string;
+  status: "proposed" | "confirmed" | "fulfilled" | "cancelled";
+  items: OrderItem[];
+  totalQuantity: number;
+  recipientName?: string | null;
+  recipientEmail?: string | null;
+  requestedDeliveryDate?: string | null;
+  proposedAt?: string;
+  history?: Array<{ action: string; note?: string; at?: string }>;
+};
+type PurchaseRequest = {
+  _id: string;
+  orderId?: string | null;
+  inventoryId: string;
+  vendorItemId?: string | null;
+  quantityRequested: number;
+  status: "proposed" | "approved" | "received" | "cancelled";
+  reason?: string;
+  createdAt?: string;
+  receivedAt?: string | null;
+};
+type ApiList<T> = { success: boolean; data: T[] };
+
+const statusVariant = (status: string) => {
+  if (status === "confirmed" || status === "approved" || status === "received" || status === "fulfilled") return "default" as const;
+  if (status === "cancelled") return "destructive" as const;
+  return "secondary" as const;
+};
+
+export default function OrdersPage() {
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [requests, setRequests] = useState<PurchaseRequest[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [orderResult, requestResult] = await Promise.all([
+        apiFetch<ApiList<Order>>("/orders"),
+        apiFetch<ApiList<PurchaseRequest>>("/orders/purchase-requests"),
+      ]);
+      if (orderResult.error) toast.error(orderResult.error);
+      else setOrders(orderResult.data?.data || []);
+      if (requestResult.error) toast.error(requestResult.error);
+      else setRequests(requestResult.data?.data || []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const act = async (key: string, path: string, success: string) => {
+    setBusy(key);
+    try {
+      const result = await apiFetch<any>(path, { method: "POST", body: JSON.stringify({}) });
+      if (result.error) toast.error(result.error);
+      else { toast.success(success); await load(); }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const orderLabel = (order: Order) => order.recipientName || order.recipientEmail || `Order ${order._id.slice(-6)}`;
+
+  return (
+    <AppLayout>
+      <div className="mx-auto w-full max-w-6xl space-y-6 p-4 md:p-8">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <ShoppingCart className="h-6 w-6 text-primary" />
+              <h1 className="text-2xl font-semibold tracking-tight">Orders & Procurement</h1>
+            </div>
+            <p className="mt-1 text-sm text-muted-foreground">Review AI-proposed customer orders, approve stock changes and track supplier receipts.</p>
+          </div>
+          <Button variant="outline" onClick={() => void load()} disabled={loading}>
+            <RefreshCw className={`mr-2 h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
+          </Button>
+        </div>
+
+        <section className="space-y-3">
+          <div className="flex items-center gap-2"><ClipboardList className="h-5 w-5" /><h2 className="text-lg font-semibold">Customer orders</h2><Badge variant="secondary">{orders.length}</Badge></div>
+          {loading ? <GlassCard className="p-8 text-sm text-muted-foreground">Loading orders…</GlassCard> : orders.length === 0 ? (
+            <GlassCard className="p-8 text-center">
+              <ShoppingCart className="mx-auto h-8 w-8 text-muted-foreground" />
+              <p className="mt-3 font-medium">No proposed orders yet</p>
+              <p className="mt-1 text-sm text-muted-foreground">Complete customer order emails will appear here after AI analysis.</p>
+            </GlassCard>
+          ) : orders.map((order) => (
+            <GlassCard key={order._id} className="space-y-4 p-4 md:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold">{orderLabel(order)}</p>
+                  <p className="text-xs text-muted-foreground">{order.recipientEmail || order._id} {order.requestedDeliveryDate ? ` · Requested delivery ${order.requestedDeliveryDate}` : ""}</p>
+                </div>
+                <Badge variant={statusVariant(order.status)}>{order.status}</Badge>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px] text-sm">
+                  <thead><tr className="border-b text-left text-muted-foreground"><th className="py-2">Product</th><th>Requested</th><th>Stock at proposal</th><th>Match</th></tr></thead>
+                  <tbody>{order.items.map((item, index) => (
+                    <tr key={item._id || `${item.sku || item.productName}-${index}`} className="border-b last:border-0">
+                      <td className="py-2"><span className="font-medium">{item.productName}</span>{item.sku ? <span className="ml-2 text-xs text-muted-foreground">{item.sku}</span> : null}</td>
+                      <td>{item.quantityRequested} {item.unit || "pcs"}</td>
+                      <td>{item.availableStockAtProposal == null ? "—" : item.availableStockAtProposal}</td>
+                      <td>{item.stockStatus === "available" ? <Badge variant="outline">Available</Badge> : item.stockStatus === "shortage" ? <Badge variant="destructive">Shortage</Badge> : <Badge variant="secondary">Unmatched</Badge>}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              {order.status === "proposed" ? (
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => void act(`confirm-${order._id}`, `/orders/${order._id}/confirm`, "Order approved and stock deducted.")} disabled={busy !== null || order.items.some((item) => item.stockStatus === "unmatched" || item.stockStatus === "shortage")}>
+                    {busy === `confirm-${order._id}` ? "Approving…" : "Approve order"}
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => void act(`procure-${order._id}`, `/orders/${order._id}/generate-purchase-request`, "Procurement plan generated.")} disabled={busy !== null}>
+                    <Truck className="mr-2 h-4 w-4" /> Plan procurement
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => void act(`cancel-${order._id}`, `/orders/${order._id}/cancel`, "Order proposal cancelled.")} disabled={busy !== null}>Reject</Button>
+                </div>
+              ) : order.status === "confirmed" ? (
+                <Button size="sm" onClick={() => void act(`fulfill-${order._id}`, `/orders/${order._id}/fulfill`, "Order marked fulfilled.")} disabled={busy !== null}>Mark fulfilled</Button>
+              ) : null}
+            </GlassCard>
+          ))}
+        </section>
+
+        <section className="space-y-3">
+          <div className="flex items-center gap-2"><PackageCheck className="h-5 w-5" /><h2 className="text-lg font-semibold">Supplier purchase requests</h2><Badge variant="secondary">{requests.length}</Badge></div>
+          {requests.length === 0 ? (
+            <GlassCard className="p-6 text-sm text-muted-foreground">No supplier requests yet. Use “Plan procurement” on an order with a stock shortage.</GlassCard>
+          ) : requests.map((request) => (
+            <GlassCard key={request._id} className="flex flex-wrap items-center justify-between gap-3 p-4">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2"><span className="font-medium">Purchase request {request._id.slice(-6)}</span><Badge variant={statusVariant(request.status)}>{request.status}</Badge></div>
+                <p className="mt-1 text-sm text-muted-foreground">Quantity: {request.quantityRequested} · Supplier item: {request.vendorItemId ? String(request.vendorItemId).slice(-6) : "Not assigned"}</p>
+                {request.reason ? <p className="mt-1 text-xs text-muted-foreground">{request.reason}</p> : null}
+                {request.receivedAt ? <p className="mt-1 text-xs text-muted-foreground">Received {new Date(request.receivedAt).toLocaleString()}</p> : null}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {request.status === "proposed" ? <>
+                  <Button size="sm" onClick={() => void act(`approve-pr-${request._id}`, `/orders/purchase-requests/${request._id}/approve`, "Purchase request approved.")} disabled={busy !== null || !request.vendorItemId}>Approve</Button>
+                  <Button size="sm" variant="outline" onClick={() => void act(`reject-pr-${request._id}`, `/orders/purchase-requests/${request._id}/reject`, "Purchase request rejected.")} disabled={busy !== null}>Reject</Button>
+                </> : request.status === "approved" ? (
+                  <Button size="sm" onClick={() => void act(`receive-pr-${request._id}`, `/orders/purchase-requests/${request._id}/receive`, "Goods received and stock updated.")} disabled={busy !== null}>
+                    <PackageCheck className="mr-2 h-4 w-4" /> Mark goods received
+                  </Button>
+                ) : null}
+              </div>
+            </GlassCard>
+          ))}
+        </section>
+
+        <p className="flex items-start gap-2 text-xs text-muted-foreground"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />Supplier delivery and customer shipment tracking are manual at this stage. Mark goods received only after physically checking the delivery.</p>
+      </div>
+    </AppLayout>
+  );
+}
