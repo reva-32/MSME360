@@ -288,11 +288,12 @@ router.post('/:id/cancel', protect, async (req, res) => {
         }
       }
 
+      const previousStatus = order.status;
       order.status = 'cancelled';
       order.cancelledAt = new Date();
       order.history.push({
         action: 'cancelled',
-        fromStatus: order.status === 'proposed' ? 'proposed' : 'confirmed',
+        fromStatus: previousStatus,
         toStatus: 'cancelled',
         changedBy: req.userEmail || String(req.userId),
         note: 'Order cancelled by owner.',
