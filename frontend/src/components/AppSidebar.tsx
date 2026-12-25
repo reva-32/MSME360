@@ -8,6 +8,7 @@ import {
   Users,
   MessageSquare,
   Package,
+  ShoppingCart,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -30,6 +31,7 @@ const navItems = [
   { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
   { title: "Smart Inbox", url: "/inbox", icon: MessageSquare },
   { title: "Inventory", url: "/inventory", icon: Package },
+  { title: "Orders & Procurement", url: "/orders", icon: ShoppingCart },
   { title: "AI Command Center", url: "/ai", icon: Bot },
   { title: "Financial Hub", url: "/finance", icon: Wallet },
   { title: "Integrations", url: "/integrations", icon: Plug },
