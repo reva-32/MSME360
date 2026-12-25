@@ -151,7 +151,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
             isActive: { $ne: false },
             availableStock: { $gte: item.quantityRequested },
           },
-          { $inc: { availableStock: -item.quantityRequested } },
+          { $inc: { availableStock: -item.quantityRequested, stockLevel: -item.quantityRequested } },
           { session, new: true }
         );
 
@@ -235,48 +235,85 @@ router.post('/:id/fulfill', protect, async (req, res) => {
   }
 });
 
-// POST /api/orders/:id/cancel - cancel an eligible order and restore stock
+// POST /api/orders/:id/cancel - cancel an order and restore stock exactly once.
 router.post('/:id/cancel', protect, async (req, res) => {
+  let session;
   try {
-    const { id } = req.params;
+    if (!mongoose.isValidObjectId(req.params.id)) return sendError(res, 400, 'Invalid order ID.');
+    session = await mongoose.startSession();
+    let cancelledOrder;
 
-    const order = await Order.findOne({ _id: id, userId: req.userId });
-    if (!order) return sendError(res, 404, 'Order not found.');
-
-    if (order.status === 'fulfilled') {
-      return sendError(res, 409, `Cannot cancel a fulfilled order.`);
-    }
-
-    // For proposed orders, just cancel without stock restoration (nothing deducted yet).
-    // For confirmed orders, restore stock for items that have inventory references.
-    if (order.status === 'confirmed') {
-      for (const item of order.items) {
-        if (!item.inventoryId) continue;
-        Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId }, {
-          $inc: { availableStock: item.quantityRequested },
-        });
-        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId });
-        await StockMovement.create({
-          userId: req.userId,
-          inventoryId: item.inventoryId,
-          quantityDelta: item.quantityRequested,
-          orderId: order._id,
-          description: `Order #${order._id} cancelled - restored ${item.quantityRequested} ${item.unit || 'pcs'} for ${item.productName}`,
-          stockBefore: newStock.availableStock - item.quantityRequested,
-          stockAfter: newStock.availableStock,
-        });
+    await session.withTransaction(async () => {
+      const order = await Order.findOne({ _id: req.params.id, userId: req.userId }).session(session);
+      if (!order) {
+        const error = new Error('Order not found.');
+        error.statusCode = 404;
+        throw error;
       }
-    }
+      if (!['proposed', 'confirmed'].includes(order.status)) {
+        const error = new Error(`Cannot cancel an order in "${order.status}" status.`);
+        error.statusCode = 409;
+        throw error;
+      }
 
-    await order.advanceStatus('cancelled', req.userEmail || String(req.userId), 'Order cancelled.');
+      if (order.status === 'confirmed') {
+        const { requirements, unresolved } = calculateOrderRequirements(order.items);
+        if (unresolved.length) {
+          const error = new Error('Cannot safely restore stock because one or more order items are no longer linked to inventory.');
+          error.statusCode = 409;
+          error.details = { unresolved };
+          throw error;
+        }
+
+        for (const item of requirements) {
+          const updated = await Inventory.findOneAndUpdate(
+            { _id: item.inventoryId, userId: req.userId, isActive: { $ne: false } },
+            { $inc: { availableStock: item.quantityRequested, stockLevel: item.quantityRequested } },
+            { session, new: true }
+          );
+          if (!updated) {
+            const error = new Error(`Inventory record not found for ${item.productName}; cancellation was not applied.`);
+            error.statusCode = 409;
+            throw error;
+          }
+          await StockMovement.create([{
+            userId: req.userId,
+            inventoryId: item.inventoryId,
+            orderId: order._id,
+            quantityDelta: item.quantityRequested,
+            description: `Order #${order._id} cancelled; restored ${item.quantityRequested} for ${item.productName}`,
+            stockBefore: updated.availableStock - item.quantityRequested,
+            stockAfter: updated.availableStock,
+          }], { session });
+        }
+      }
+
+      order.status = 'cancelled';
+      order.cancelledAt = new Date();
+      order.history.push({
+        action: 'cancelled',
+        fromStatus: order.status === 'proposed' ? 'proposed' : 'confirmed',
+        toStatus: 'cancelled',
+        changedBy: req.userEmail || String(req.userId),
+        note: 'Order cancelled by owner.',
+        at: new Date(),
+      });
+      await order.save({ session });
+      cancelledOrder = order;
+    });
 
     return res.status(200).json({
       success: true,
-      data: order,
-      message: 'Order cancelled. Stock restored for eligible items.',
+      data: cancelledOrder,
+      message: 'Order cancelled. Any deducted stock was restored.',
     });
   } catch (err) {
-    return sendError(res, 500, 'Failed to cancel order.', { error: err.message });
+    const status = err.statusCode || (err.message && /transaction|replica set|mongos/i.test(err.message) ? 503 : 500);
+    return sendError(res, status, status === 503
+      ? 'Safe order cancellation requires MongoDB transaction support. No stock changes were committed.'
+      : (err.message || 'Failed to cancel order.'), err.details ? { details: err.details } : {});
+  } finally {
+    if (session) await session.endSession();
   }
 });
 
@@ -332,7 +369,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       }
       const requested = calculateProcurementQuantity({
         availableStock: inv.availableStock,
-        quantityRequested: item.quantityRequested,
+        quantityRequested: order.status === 'confirmed' ? 0 : item.quantityRequested,
         reorderLevel: inv.reorderLevel != null ? inv.reorderLevel : inv.lowStockThreshold,
         quantityOverride,
       });
