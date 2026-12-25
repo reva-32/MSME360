@@ -14,9 +14,6 @@ const userId = (req) => req.userId || req.user?.id || req.user?._id;
 const fail = (res, status, error, details = {}) => res.status(status).json({ success: false, error, ...details });
 
 async function pushInventorySnapshot(tenant) {
-  const user = await User.findById(tenant).select('googleSheetId').lean();
-  if (!user?.googleSheetId) return { synced: false };
-  const snapshot = await Inventory.find({ userId: tenant, isActive: { $ne: false } }).sort({ name: 1 }).lean();
   return sheetsSyncService.pushTenantInventory(tenant);
 }
 
@@ -82,9 +79,9 @@ router.patch('/:id', async (req, res) => {
 
 router.get('/sheets/status', async (req, res) => {
   try {
-    const user = await User.findById(userId(req)).select('googleSheetId').lean();
+    const user = await User.findById(userId(req)).select('googleSheetId googleSheetSync').lean();
     const configured = Boolean((process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) || process.env.GOOGLE_APPLICATION_CREDENTIALS);
-    return res.json({ success: true, configured, connected: Boolean(user?.googleSheetId), spreadsheetId: user?.googleSheetId || null, serviceAccountEmail: process.env.GOOGLE_CLIENT_EMAIL || null });
+    return res.json({ success: true, configured, connected: Boolean(user?.googleSheetId), spreadsheetId: user?.googleSheetId || null, serviceAccountEmail: process.env.GOOGLE_CLIENT_EMAIL || null, lastSyncedAt: user?.googleSheetSync?.syncedAt || null });
   } catch (_) { return fail(res, 500, 'Unable to read Google Sheets status.'); }
 });
 
