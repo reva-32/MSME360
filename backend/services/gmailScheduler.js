@@ -16,6 +16,7 @@ const User = require('../models/user');
 const gmailService = require('./gmailService');
 const gmailSyncService = require('./gmailSyncService');
 const defaultJobWorker = require('./jobWorker');
+const env = require('../config/env');
 
 const DEFAULT_POLL_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_RENEW_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -71,6 +72,11 @@ function createGmailScheduler(overrides = {}) {
       skipped: 0,
       errors: [],
     };
+
+    if (!env.googlePubsubTopic) {
+      stats.skipped = 1;
+      return stats;
+    }
 
     let users;
     try {
