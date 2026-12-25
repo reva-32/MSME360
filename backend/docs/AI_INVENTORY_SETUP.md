@@ -18,6 +18,16 @@ The service account does not automatically grant the business owner access to a 
 ## Inventory CSV
 Supported headers: Product Name/Name, SKU, Aliases, Brand, Model, Variant/Size/Colour, Unit, Stock On Hand/Available Stock/Stock/Quantity, Reserved Stock, Reorder Point/Reorder Level, Unit Price/Price. Quote cells containing commas or line breaks. Duplicate SKUs in one CSV are rejected.
 
+## Customer orders and procurement
+
+When an inbound message is classified as an order and every extracted product has a positive quantity, draft generation creates a tenant-scoped **proposed** order linked to the source message. Repeated processing of the same message reuses that proposal. No customer order is confirmed and no stock is deducted automatically.
+
+Open **Orders & Procurement** in the app to review the product matches and stock snapshot. The owner can approve the order, reject it, or plan replenishment. Approval requires every product to be matched to inventory and sufficient live stock; the stock deduction, order status and stock movement records are committed in one MongoDB transaction.
+
+For a proposed order with a shortage, **Plan procurement** calculates the immediate shortage plus any configured reorder buffer and ranks the tenant's matching vendor items. The owner approves the purchase request. After physically checking the supplier delivery, use **Mark goods received**; inventory and the receipt history are updated in one transaction. The originating proposed order's stock snapshot is refreshed after receipt.
+
+Supplier and customer shipment tracking is not connected to carrier APIs yet. Customer fulfillment is currently a manual owner action. MongoDB transaction support is required for safe approval, cancellation and receipt operations; the API fails closed rather than using a non-transactional stock fallback.
+
 ## OCR
 OCR is for images and scanned documents; ordinary email bodies should go directly to the message analyzer. The existing OCR route is retained.
 
