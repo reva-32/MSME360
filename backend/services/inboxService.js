@@ -346,7 +346,8 @@ async function listConversations(userId, { limit = 500 } = {}, deps = {}) {
           },
       lastMessage: last ? {
         id: last._id,
-        text: last.content?.text || '',
+        // Prefer the canonical AI business summary in the conversation list; the full original remains in messages[].content.text.
+        text: last.content?.summary || last.content?.text || '',
         timestamp: last.timestamp,
         direction: last.content?.direction || 'inbound',
         deliveryStatus: last.content?.deliveryStatus || null,

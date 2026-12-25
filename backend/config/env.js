@@ -28,6 +28,7 @@ const env = {
   jwtExpiresIn: readEnv('JWT_EXPIRES_IN') || '7d',
 
   groqApiKey: readEnv('GROQ_API_KEY'),
+  geminiApiKey: readEnv('GEMINI_API_KEY'),
 
   // Google / Gmail OAuth
   googleClientId: readEnv('GOOGLE_CLIENT_ID', 'GMAIL_CLIENT_ID'),
@@ -57,6 +58,9 @@ const env = {
 };
 
 /** True when Gmail OAuth can be started (client id + secret + redirect). */
+env.geminiConfigured = Boolean(env.geminiApiKey);
+env.sheetsConfigured = Boolean((readEnv('GOOGLE_CLIENT_EMAIL') && readEnv('GOOGLE_PRIVATE_KEY')) || readEnv('GOOGLE_APPLICATION_CREDENTIALS'));
+
 env.gmailConfigured = Boolean(
   env.googleClientId && env.googleClientSecret && env.googleRedirectUri
 );

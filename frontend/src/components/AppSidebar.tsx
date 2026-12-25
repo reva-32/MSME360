@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   Users,
   MessageSquare,
+  Package,
 } from "lucide-react";
 import { NavLink } from "@/components/NavLink";
 import { useLocation } from "react-router-dom";
@@ -28,6 +29,7 @@ import { cn } from "@/lib/utils";
 const navItems = [
   { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
   { title: "Smart Inbox", url: "/inbox", icon: MessageSquare },
+  { title: "Inventory", url: "/inventory", icon: Package },
   { title: "AI Command Center", url: "/ai", icon: Bot },
   { title: "Financial Hub", url: "/finance", icon: Wallet },
   { title: "Integrations", url: "/integrations", icon: Plug },

@@ -307,7 +307,7 @@ test('never invents prices, stock or delivery promises when records are missing'
 
   const draft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
 
-  assert.match(draft.aiText, /do not have confirmed catalogue, pricing or stock information/i);
+  assert.match(draft.aiText, /verify the available options, pricing and stock/i);
   assert.doesNotMatch(draft.aiText, /INR\s*\d/);
   assert.equal(draft.analysis.needs_attention, true);
   assert.ok(draft.analysis.attention_reasons.some((r) => /Copper Wire/.test(r)));
@@ -378,7 +378,7 @@ test('context retrieval failure falls back safely and flags owner attention', as
 
   const draft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
   assert.equal(draft.status, 'ready');
-  assert.match(draft.aiText, /do not have confirmed catalogue, pricing or stock information/i);
+  assert.match(draft.aiText, /verify the available options, pricing and stock/i);
   assert.doesNotMatch(draft.aiText, /INR\s*\d/);
   assert.equal(draft.analysis.needs_attention, true);
   assert.ok(draft.analysis.attention_reasons.some((r) => /Business context could not be loaded/i.test(r)));

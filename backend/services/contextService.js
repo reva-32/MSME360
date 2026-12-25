@@ -436,6 +436,10 @@ function normalizeInventoryDoc(doc) {
     id: idToString(d._id ?? d.id),
     sku: firstString(d.sku, d.code, d.productCode, '') || null,
     name: name || null,
+    aliases: Array.isArray(d.aliases) ? d.aliases.slice(0, 12).map((value) => truncateText(String(value), 100)) : [],
+    brand: firstString(d.brand, '') || null,
+    model: firstString(d.model, '') || null,
+    variant: firstString(d.variant, d.size, '') || null,
     description: d.description ? truncateText(redactSensitiveInfo(String(d.description)), 300) || null : null,
     category: firstString(d.category, d.group, '') || null,
     unit: firstString(d.unit, d.uom, '') || null,
@@ -803,7 +807,7 @@ function createContextService(overrides = {}) {
     // 3) & 4) Relevant inventory records, product details and available stock.
     const inventoryFilter = { userId };
     if (keywords.length > 0) {
-      const inventoryOr = buildRegexCondition(['sku', 'name', 'productName', 'description', 'category'], keywords);
+      const inventoryOr = buildRegexCondition(['sku', 'name', 'productName', 'aliases', 'brand', 'model', 'variant', 'description', 'category'], keywords);
       if (inventoryOr.length > 0) inventoryFilter.$or = inventoryOr;
     }
     const rawInventory = await findMany(deps.Inventory, inventoryFilter, {

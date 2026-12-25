@@ -107,36 +107,8 @@ OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
 
   // Perform state-transition guards.
   const transition = { from: oldStatus, to: newStatus };
-  if (transition.from === 'proposed' && transition.to === 'confirmed') {
-    // Validate that all items have sufficient stock before confirming.
-    // This is a guard; the actual atomic deduct happens in the route/service.
-    const Inventory = mongoose.model('Inventory');
-    for (const item of this.items) {
-      if (item.inventoryId) {
-        const inv = Inventory.findById(item.inventoryId);
-        if (!inv || inv.availableStock < item.quantityRequested) {
-          throw new Error(
-            `Insufficient stock for ${item.productName} (SKU: ${item.sku}), requested ${item.quantityRequested}, available ${inv ? inv.availableStock : 0}`
-          );
-        }
-      }
-    }
-  }
-
   if (transition.from === 'confirmed' && transition.to === 'fulfilled') {
     // Mark as fulfilled; no stock change here (already deducted on confirm).
-  }
-
-  if (transition.from === 'confirmed' && transition.to === 'cancelled') {
-    // Restore reserved/deducted stock for each item that has an inventory ref.
-    const Inventory = mongoose.model('Inventory');
-    for (const item of this.items) {
-      if (item.inventoryId) {
-        Inventory.findByIdAndUpdate(item.inventoryId, {
-          $inc: { availableStock: item.quantityRequested },
-        });
-      }
-    }
   }
 
   // Update status and timestamps.
@@ -153,42 +125,25 @@ OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
 
 /** Static: create a proposed order from analyzed email line-items. */
 OrderSchema.statics.createFromEmail = async function (userId, lineItems) {
-  // lineItems: [{ productName, sku, quantityRequested, unit }]
-
-  // Dynamically load Inventory model to avoid ordering dependencies.
   const Inventory = mongoose.model('Inventory');
-
-  // Build order items, trying to resolve each to an Inventory record.
   const resolvedItems = [];
   for (const li of lineItems) {
     let inventoryId = null;
-    // Try resolve by SKU first, then by name.
-    let query = { userId, isActive: true };
-    if (li.sku) {
-      query.sku = li.sku;
-    } else {
-      query.name = new RegExp(`^${li.productName}$`, 'i');
-    }
-    const inv = Inventory.findOne(query);
+    const query = { userId, isActive: true };
+    if (li.sku) query.sku = li.sku;
+    else query.$or = [{ name: li.productName }, { aliases: li.productName }];
+    const inv = await Inventory.findOne(query);
     if (inv) inventoryId = inv._id;
-
     resolvedItems.push({
-      productName: li.productName,
-      sku: li.sku || null,
-      quantityRequested: li.quantityRequested,
-      unit: li.unit || 'pcs',
-      inventoryId,
+      productName: li.productName, sku: li.sku || null,
+      quantityRequested: li.quantityRequested, unit: li.unit || 'pcs', inventoryId,
     });
   }
-
   const order = new this({
-    userId,
-    status: 'proposed',
-    items: resolvedItems,
+    userId, status: 'proposed', items: resolvedItems,
     totalItems: resolvedItems.length,
-    totalQuantity: resolvedItems.reduce((sum, i) => sum + i.quantityRequested, 0),
+    totalQuantity: resolvedItems.reduce((sum, item) => sum + item.quantityRequested, 0),
   });
-
   return order.save();
 };
 

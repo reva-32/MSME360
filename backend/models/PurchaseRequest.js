@@ -27,7 +27,8 @@ const PurchaseRequestSchema = new mongoose.Schema(
     vendorItemId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'VendorItem',
-      required: true,
+      required: false,
+      default: null,
       index: true,
     },
 
@@ -61,6 +62,8 @@ const PurchaseRequestSchema = new mongoose.Schema(
     // Approval tracking.
     approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     approvedAt: { type: Date, default: null },
+    receivedAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
 
     // Audit history.
     history: [
@@ -106,7 +109,7 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
   };
 
   this.status = newStatus;
-  if (newStatus === 'approved') this.approvedBy = changedBy || 'owner';
+  if (newStatus === 'approved') this.approvedBy = mongoose.Types.ObjectId.isValid(changedBy) ? changedBy : null;
   if (newStatus === 'approved') this.approvedAt = new Date();
   if (newStatus === 'received') this.receivedAt = new Date();
   if (newStatus === 'cancelled') this.cancelledAt = new Date();

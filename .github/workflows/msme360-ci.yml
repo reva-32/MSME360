@@ -31,7 +31,7 @@ jobs:
         working-directory: backend
 
       - name: Smoke-test critical service imports
-        run: node -e "for (const route of ['auth', 'billing', 'finance', 'settings', 'ingest', 'search', 'entities', 'webhook', 'messages', 'drafts', 'integrations']) require('./routes/' + route); require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Production routes and critical services loaded successfully')"
+        run: node -e "for (const route of ['auth', 'billing', 'finance', 'settings', 'ingest', 'search', 'entities', 'webhook', 'messages', 'drafts', 'integrations', 'inventory', 'orders']) require('./routes/' + route); require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Production routes and critical services loaded successfully')"
         working-directory: backend
 
       - name: Run backend tests

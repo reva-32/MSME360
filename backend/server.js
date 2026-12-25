@@ -21,8 +21,10 @@ requiredEnv.forEach(key => {
 });
 
 // AI classification degrades gracefully without a key; do not block the API.
-if (!process.env.GROQ_API_KEY) {
-  console.warn('⚠️  GROQ_API_KEY is not set — AI summaries will use the safe fallback.');
+if (!process.env.GEMINI_API_KEY && !process.env.GROQ_API_KEY) {
+  console.warn('⚠️ No AI provider key is configured — extraction will use the safe fallback.');
+} else if (!process.env.GEMINI_API_KEY) {
+  console.warn('⚠️ GEMINI_API_KEY is not set — Groq remains the compatibility provider.');
 }
 
 const express   = require('express');
@@ -55,6 +57,8 @@ console.log('   - Message routes ready');
 const integrationRoutes = require('./routes/integrations');
 console.log('   - Integration routes ready');
 const draftRoutes = require('./routes/drafts');
+const inventoryRoutes = require('./routes/inventory');
+const orderRoutes = require('./routes/orders');
 console.log('   - Draft routes ready');
 const jobWorker = require('./services/jobWorker');
 const gmailScheduler = require('./services/gmailScheduler');
@@ -100,7 +104,7 @@ app.use(cors({
 }));
 // Keep the raw request body so webhook handlers can verify provider signatures.
 app.use(express.json({
-  limit: '1mb',
+  limit: '3mb',
   verify: (req, _res, buf) => { req.rawBody = buf; },
 }));
 app.use(express.urlencoded({ extended: true }));
@@ -109,6 +113,8 @@ app.use(express.urlencoded({ extended: true }));
 app.use('/invoices', express.static(path.join(__dirname, 'public', 'invoices')));
 
 // ── API Routes ────────────────────────────────────────────────────────────────
+app.use('/api/inventory', inventoryRoutes);
+app.use('/api/orders', orderRoutes);
 app.use('/api',           authRoutes);      // POST /api/signup, POST /api/login
 app.use('/api/billing',   billingRoutes);   // GET/POST /api/billing/...
 app.use('/api/finance',   financeRoutes);   // Finance API contracts

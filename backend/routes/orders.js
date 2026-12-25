@@ -1,9 +1,10 @@
 'use strict';
 
 const express = require('express');
-const protect = require('../middleware/auth');
+const mongoose = require('mongoose');
+const { authMiddleware: protect } = require('../middleware/auth');
 const Order = require('../models/Order');
-const Inventory = require('../models/Inventory');
+const Inventory = require('../models/inventory');
 const StockMovement = require('../models/StockMovement');
 const PurchaseRequest = require('../models/PurchaseRequest');
 const VendorItem = require('../models/VendorItem');
@@ -25,7 +26,7 @@ function sendError(res, code, message, details = {}) {
 router.get('/', protect, async (req, res) => {
   try {
     const status = req.query.status;
-    const orders = await Order.listByTenant(req.user.id, status);
+    const orders = await Order.listByTenant(req.userId, status);
     return res.status(200).json({
       success: true,
       count: orders.length,
@@ -45,7 +46,7 @@ router.post('/', protect, async (req, res) => {
       return sendError(res, 400, 'lineItems array is required.', {});
     }
 
-    const order = await Order.createFromEmail(req.user.id, lineItems);
+    const order = await Order.createFromEmail(req.userId, lineItems);
     return res.status(201).json({
       success: true,
       data: order,
@@ -64,7 +65,7 @@ router.patch('/:id', protect, async (req, res) => {
     const { id } = req.params;
     const { items, note } = req.body;
 
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
     if (order.status !== 'proposed') {
@@ -79,7 +80,7 @@ router.patch('/:id', protect, async (req, res) => {
         // If inventoryId is not supplied, try resolve by SKU or name.
         if (!inventoryId) {
           const Inv = mongoose.model('Inventory');
-          let query = { userId: req.user.id, isActive: true };
+          let query = { userId: req.userId, isActive: true };
           if (item.sku) query.sku = item.sku;
           else query.name = new RegExp(`^${item.productName}$`, 'i');
           const inv = await Inv.findOne(query);
@@ -117,7 +118,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
     if (order.status !== 'proposed') {
@@ -134,7 +135,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
       for (const item of order.items) {
         if (!item.inventoryId) continue;
         const Inv = mongoose.model('Inventory');
-        const inv = await Inv.findById(item.inventoryId).session(session);
+        const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId }).session(session);
         if (!inv) {
           throw new Error(`Inventory record not found for SKU: ${item.sku}`);
         }
@@ -149,14 +150,13 @@ router.post('/:id/confirm', protect, async (req, res) => {
       for (const item of order.items) {
         if (!item.inventoryId) continue;
         const Inv = mongoose.model('Inventory');
-        await Inventory.findByIdAndUpdate(
-          item.inventoryId,
+        await Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId },
           { $inc: { availableStock: -item.quantityRequested } },
           { session, new: true }
         );
-        const newStock = await Inventory.findById(item.inventoryId).session(session);
-        await StockMovement.createOne({
-          userId: req.user.id,
+        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId }).session(session);
+        await StockMovement.create({
+          userId: req.userId,
           inventoryId: item.inventoryId,
           quantityDelta: -item.quantityRequested,
           orderId: order._id,
@@ -167,7 +167,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
       }
 
       // Advance order status to confirmed.
-      await order.advanceStatus('confirmed', req.user.email || String(req.user.id), 'Order confirmed and stock deducted.');
+      await order.advanceStatus('confirmed', req.userEmail || String(req.userId), 'Order confirmed and stock deducted.');
 
       await session.commitTransaction();
       session.endSession();
@@ -195,7 +195,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
       for (const item of order.items) {
         if (!item.inventoryId) continue;
         const Inv = mongoose.model('Inventory');
-        const inv = await Inv.findById(item.inventoryId);
+        const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId });
         if (!inv || inv.availableStock < item.quantityRequested) {
           return sendError(res, 400, 'Stock validation failed.', {
             errors: [`Insufficient stock for ${item.productName} (SKU: ${item.sku})`],
@@ -206,12 +206,12 @@ router.post('/:id/confirm', protect, async (req, res) => {
       for (const item of order.items) {
         if (!item.inventoryId) continue;
         const Inv = mongoose.model('Inventory');
-        await Inventory.findByIdAndUpdate(item.inventoryId, {
+        await Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId }, {
           $inc: { availableStock: -item.quantityRequested },
         });
-        const newStock = await Inventory.findById(item.inventoryId);
-        await StockMovement.createOne({
-          userId: req.user.id,
+        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId });
+        await StockMovement.create({
+          userId: req.userId,
           inventoryId: item.inventoryId,
           quantityDelta: -item.quantityRequested,
           orderId: order._id,
@@ -220,7 +220,7 @@ router.post('/:id/confirm', protect, async (req, res) => {
           stockAfter: newStock.availableStock,
         });
       }
-      await order.advanceStatus('confirmed', req.user.email || String(req.user.id), 'Order confirmed (best-effort).');
+      await order.advanceStatus('confirmed', req.userEmail || String(req.userId), 'Order confirmed (best-effort).');
       return res.status(200).json({
         success: true,
         data: order,
@@ -237,14 +237,14 @@ router.post('/:id/fulfill', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
     if (order.status !== 'confirmed') {
       return sendError(res, 409, `Cannot fulfill order in "${order.status}" status. Only "confirmed" orders may be fulfilled.`);
     }
 
-    await order.advanceStatus('fulfilled', req.user.email || String(req.user.id), 'Order fulfilled.');
+    await order.advanceStatus('fulfilled', req.userEmail || String(req.userId), 'Order fulfilled.');
 
     return res.status(200).json({
       success: true,
@@ -261,7 +261,7 @@ router.post('/:id/cancel', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
     if (order.status === 'fulfilled') {
@@ -273,12 +273,12 @@ router.post('/:id/cancel', protect, async (req, res) => {
     if (order.status === 'confirmed') {
       for (const item of order.items) {
         if (!item.inventoryId) continue;
-        Inventory.findByIdAndUpdate(item.inventoryId, {
+        Inventory.findOneAndUpdate({ _id: item.inventoryId, userId: req.userId }, {
           $inc: { availableStock: item.quantityRequested },
         });
-        const newStock = await Inventory.findById(item.inventoryId);
-        await StockMovement.createOne({
-          userId: req.user.id,
+        const newStock = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId });
+        await StockMovement.create({
+          userId: req.userId,
           inventoryId: item.inventoryId,
           quantityDelta: item.quantityRequested,
           orderId: order._id,
@@ -289,7 +289,7 @@ router.post('/:id/cancel', protect, async (req, res) => {
       }
     }
 
-    await order.advanceStatus('cancelled', req.user.email || String(req.user.id), 'Order cancelled.');
+    await order.advanceStatus('cancelled', req.userEmail || String(req.userId), 'Order cancelled.');
 
     return res.status(200).json({
       success: true,
@@ -309,10 +309,10 @@ router.post('/:id/cancel', protect, async (req, res) => {
 router.get('/:id/purchase-requests', protect, async (req, res) => {
   try {
     const { id } = req.params;
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
-    const requests = await PurchaseRequest.listByTenant(req.user.id);
+    const requests = await PurchaseRequest.listByTenant(req.userId);
     return res.status(200).json({
       success: true,
       data: requests,
@@ -331,7 +331,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
     const { id } = req.params;
     const { quantityOverride } = req.body;
 
-    const order = await Order.findOne({ _id: id, userId: req.user.id });
+    const order = await Order.findOne({ _id: id, userId: req.userId });
     if (!order) return sendError(res, 404, 'Order not found.');
 
     if (order.status !== 'proposed' && order.status !== 'confirmed') {
@@ -343,7 +343,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
     for (const item of order.items) {
       if (!item.inventoryId) continue;
       const Inv = mongoose.model('Inventory');
-      const inv = await Inv.findById(item.inventoryId);
+      const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId });
       if (!inv) continue;
       const currentStock = inv.availableStock;
       const reorderLvl = inv.reorderLevel != null ? inv.reorderLevel : inv.lowStockThreshold;
@@ -368,15 +368,15 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
     for (const li of lowStockItems) {
       // Find VendorItems for this product (by SKU or name).
       const VendorItemModel = mongoose.model('VendorItem');
-      const filter = li.sku ? { sku: li.sku, userId: req.user.id, isActive: true }
-        : { productName: li.productName, userId: req.user.id, isActive: true };
+      const filter = li.sku ? { sku: li.sku, userId: req.userId, isActive: true }
+        : { productName: li.productName, userId: req.userId, isActive: true };
       const vendors = await VendorItemModel.find(filter).lean();
 
       if (vendors.length === 0) {
         // No vendor found – skip this item or create a request without vendor.
         // We'll create a minimal request noting no vendor found.
         const pr = new PurchaseRequest({
-          userId: req.user.id,
+          userId: req.userId,
           vendorItemId: null,
           inventoryId: li.inventoryId,
           quantityRequested: li.requested,
@@ -389,10 +389,10 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       }
 
       // Rank vendors using the scoring service.
-      const ranked = await rankVendors(VendorItemModel, req.user.id, { filter });
+      const ranked = await rankVendors(VendorItemModel, req.userId, { filter });
       if (ranked.length === 0) {
         const pr = new PurchaseRequest({
-          userId: req.user.id,
+          userId: req.userId,
           vendorItemId: vendors[0].vendorItem._id,
           inventoryId: li.inventoryId,
           quantityRequested: li.requested,
@@ -406,7 +406,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       // Take the top vendor.
       const top = ranked[0];
       const pr = new PurchaseRequest({
-        userId: req.user.id,
+        userId: req.userId,
         vendorItemId: top.vendorItem._id,
         inventoryId: li.inventoryId,
         quantityRequested: li.requested,
@@ -429,7 +429,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
 // GET /api/purchase-requests - list all purchase requests for the tenant
 router.get('/purchase-requests', protect, async (req, res) => {
   try {
-    const requests = await PurchaseRequest.listByTenant(req.user.id);
+    const requests = await PurchaseRequest.listByTenant(req.userId);
     return res.status(200).json({
       success: true,
       data: requests,
@@ -444,7 +444,7 @@ router.post('/purchase-requests/:id/approve', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const pr = await PurchaseRequest.findById(id);
+    const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
     if (!pr) return sendError(res, 404, 'Purchase request not found.');
 
     // Ensure only one open request per vendorItem is approved – if another is
@@ -458,7 +458,7 @@ router.post('/purchase-requests/:id/approve', protect, async (req, res) => {
     }
 
     // Advance status.
-    await pr.advanceStatus('approved', req.user.email || String(req.user.id), 'Purchase request approved by owner.');
+    await pr.advanceStatus('approved', req.userEmail || String(req.userId), 'Purchase request approved by owner.');
 
     return res.status(200).json({
       success: true,
@@ -475,10 +475,10 @@ router.post('/purchase-requests/:id/reject', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const pr = await PurchaseRequest.findById(id);
+    const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
     if (!pr) return sendError(res, 404, 'Purchase request not found.');
 
-    await pr.advanceStatus('cancelled', req.user.email || String(req.user.id), 'Purchase request rejected by owner.');
+    await pr.advanceStatus('cancelled', req.userEmail || String(req.userId), 'Purchase request rejected by owner.');
 
     return res.status(200).json({
       success: true,
@@ -495,7 +495,7 @@ router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
   try {
     const { id } = req.params;
 
-    const pr = await PurchaseRequest.findById(id);
+    const pr = await PurchaseRequest.findOne({ _id: id, userId: req.userId });
     if (!pr) return sendError(res, 404, 'Purchase request not found.');
 
     // Only process if status is 'approved' and not yet received.
@@ -510,14 +510,14 @@ router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
 
     // Increase inventory availableStock exactly once.
     const Inv = mongoose.model('Inventory');
-    await Inventory.findByIdAndUpdate(pr.inventoryId, {
+    await Inventory.findOneAndUpdate({ _id: pr.inventoryId, userId: req.userId }, {
       $inc: { availableStock: pr.quantityRequested },
     });
-    const updatedInv = await Inv.findById(pr.inventoryId);
+    const updatedInv = await Inv.findOne({ _id: pr.inventoryId, userId: req.userId });
 
     // Log the stock movement.
-    await StockMovement.createOne({
-      userId: req.user.id,
+    await StockMovement.create({
+      userId: req.userId,
       inventoryId: pr.inventoryId,
       quantityDelta: pr.quantityRequested,
       orderId: pr._id,
@@ -527,7 +527,7 @@ router.post('/purchase-requests/:id/receive', protect, async (req, res) => {
     });
 
     // Advance purchase request status to 'received'.
-    await pr.advanceStatus('received', req.user.email || String(req.user.id), 'Goods received and inventory updated.');
+    await pr.advanceStatus('received', req.userEmail || String(req.userId), 'Goods received and inventory updated.');
 
     // Optionally update vendor delivery history – here we just log a note;
     // a full implementation would update the linked VendorItem's deliverySpeedScore.
