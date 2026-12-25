@@ -466,6 +466,8 @@ test('draft HTTP endpoints authenticate, list, edit, approve, reject and retry',
   const fakeAuth = (req, res, next) => {
     const userId = req.headers['x-user-id'];
     if (!userId) return res.status(401).json({ success: false, message: 'Not authenticated.' });
+    req.userId = userId;
+    req.userEmail = `${userId}@example.com`;
     req.user = { id: userId, email: `${userId}@example.com` };
     next();
   };

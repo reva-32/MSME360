@@ -144,7 +144,7 @@ function createGmailScheduler(overrides = {}) {
         const { created } = await deps.jobWorker.enqueueJob({
           type: 'gmail_sync',
           payload: { tenantId, trigger: 'poll' },
-          dedupeKey: `gmail_sync:${tenantId}:${Math.floor(now.getTime() / pollIntervalMs)}`,
+          dedupeKey: `gmail_sync:${tenantId}`,
           runAt: now,
           now,
         });

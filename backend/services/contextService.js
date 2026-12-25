@@ -13,8 +13,8 @@
  */
 
 const Message = require('../models/Message');
-const Customer = require('../models/Customer');
-const Inventory = require('../models/Inventory');
+const Customer = require('../models/customer');
+const Inventory = require('../models/inventory');
 const Invoice = require('../models/Invoice');
 const DecisionEvent = require('../models/DecisionEvent');
 const Product = require('../models/Product');
