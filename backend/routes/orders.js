@@ -554,6 +554,9 @@ router.post('/purchase-requests/:id/approve', protect, async (req, res) => {
     if (pr.status !== 'proposed') {
       return sendError(res, 409, `Cannot approve purchase request in "${pr.status}" status.`);
     }
+    if (!pr.vendorItemId) {
+      return sendError(res, 409, 'Assign a supplier item before approving this purchase request.');
+    }
 
     // Ensure only one open request per vendorItem is approved – if another is
     // already approved, reject the new one or abort.
