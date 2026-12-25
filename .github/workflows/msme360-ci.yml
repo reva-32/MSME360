@@ -1,0 +1,49 @@
+name: MSME-360 CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-and-frontend:
+    name: Backend tests and frontend build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install backend dependencies
+        run: npm install
+        working-directory: backend
+
+      - name: Check backend JavaScript syntax
+        run: find . -type f -name '*.js' -not -path './node_modules/*' -print0 | xargs -0 -n1 node --check
+        working-directory: backend
+
+      - name: Smoke-test critical service imports
+        run: node -e "require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Critical backend services loaded successfully')"
+        working-directory: backend
+
+      - name: Run backend tests
+        run: npm test
+        working-directory: backend
+
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: frontend
+
+      - name: Build Vite frontend
+        run: npm run build
+        working-directory: frontend
+        env:
+          VITE_API_URL: ''
