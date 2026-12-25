@@ -13,7 +13,14 @@ Add `GEMINI_API_KEY` to the Render backend environment and redeploy. The message
 7. In MSME-360 → Inventory, paste the spreadsheet ID and connect.
 8. Use **Push to Sheets** to initialise the tab from MongoDB, or **Pull from Sheets** to import sheet edits.
 
-The service account does not automatically grant the business owner access to a spreadsheet. Create/share the sheet from the owner's Google account. MongoDB remains canonical; Sheets is a synchronised editing surface. Avoid simultaneous edits to the same stock row until conflict/version handling is enabled.
+The service account does not automatically grant the business owner access to a spreadsheet. Create/share the sheet from the owner's Google account. MongoDB remains canonical; Sheets is a synchronised editing surface. The backend now stores a per-tenant sync baseline and detects whether MongoDB, the sheet, or both changed since the last sync. If both changed, the sync returns HTTP 409 instead of silently overwriting one side. If only the destination copy has unimported edits, the UI asks you to sync in the safe direction first. Resolve a genuine two-sided conflict manually, then choose which copy to publish; the app does not attempt unsafe automatic row-level merges.
+
+### Automatic sheet edit notifications
+1. Add `GOOGLE_SHEETS_WEBHOOK_SECRET` to Render (a long random value).
+2. Open the spreadsheet → Extensions → Apps Script and paste `backend/docs/google-sheets-on-edit.gs`.
+3. In Apps Script → Project Settings → Script Properties, add `MSME360_WEBHOOK_URL` = `https://msme-backend-service-9uux.onrender.com/api/webhook/sheets`, `MSME360_WEBHOOK_SECRET` = the same secret, and `MSME360_TENANT_ID` = the tenant's MongoDB user ID.
+4. Run `installMsme360InventoryEditTrigger` once and grant the requested permissions. This must be an installable trigger; a simple `onEdit` trigger cannot reliably call the external webhook.
+5. Edit a data row in the `Inventory` tab. The script sends a signed notification; the backend queues a tenant-scoped pull job. The same conflict checks apply, so a sheet edit will not blindly overwrite newer MongoDB changes.
 
 ## Inventory CSV
 Supported headers: Product Name/Name, SKU, Aliases, Brand, Model, Variant/Size/Colour, Unit, Stock On Hand/Available Stock/Stock/Quantity, Reserved Stock, Reorder Point/Reorder Level, Unit Price/Price. Quote cells containing commas or line breaks. Duplicate SKUs in one CSV are rejected.
@@ -32,7 +39,9 @@ Supplier and customer shipment tracking is not connected to carrier APIs yet. Cu
 OCR is for images and scanned documents; ordinary email bodies should go directly to the message analyzer. The existing OCR route is retained.
 
 ## Gmail live sync and Render Free
-The Gmail watch, Pub/Sub webhook, polling scheduler and MongoDB job worker are retained. Render Free instances can sleep, so in-process polling is not an always-on worker. Reliable production push processing requires an always-available webhook/worker endpoint or external serverless/worker host, plus a correctly configured Google Pub/Sub push subscription. A Gemini key alone does not configure Gmail push or Sheets.
+The Gmail watch, Pub/Sub webhook, polling scheduler and MongoDB job worker are retained. Gmail attachments with supported image/PDF MIME types are now queued as separate OCR jobs after the source email is persisted. Image attachments are passed through Tesseract/sharp and Gemini invoice parsing; PDFs first use text extraction and fall back to the OCR image pipeline when the host's PDF rasterizer supports it. OCR results are attached to the inbox event; attachment bytes are not stored in MongoDB. Unsupported types and files over 10 MB are skipped.
+
+Render Free instances can sleep, so in-process polling is not an always-on worker. For scheduled catch-up, add `GMAIL_MAINTENANCE_SECRET` to Render and configure an external scheduler (for example, cron-job.org or Google Cloud Scheduler) to POST to `https://msme-backend-service-9uux.onrender.com/api/webhook/gmail/maintenance` with header `x-msme360-maintenance-secret: YOUR_SECRET`. A 202 response means catch-up and watch-renewal jobs were durably queued; a 503 means retry after the instance/database is ready. This is best-effort catch-up, not a 24/7 uptime guarantee. For guaranteed processing, use an always-on worker/webhook host and correctly configured Google Pub/Sub push subscription.
 
 ## Security
 Never commit API keys, service-account JSON files, OAuth tokens or mailbox contents. Inventory APIs are tenant-scoped and stock changes are recorded in StockMovement.
