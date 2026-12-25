@@ -2,7 +2,7 @@ name: MSME-360 CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/msme360-ai-inventory-live-ops]
   pull_request:
     branches: [main]
 
