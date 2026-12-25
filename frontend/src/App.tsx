@@ -19,6 +19,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Directory = lazy(() => import("./pages/Directory"));
 const SmartInbox = lazy(() => import("./pages/SmartInbox"));
 const Inventory = lazy(() => import("./pages/Inventory"));
+const Orders = lazy(() => import("./pages/Orders"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient({
@@ -70,6 +71,7 @@ const App = () => (
               <Route path="/directory"    element={<ProtectedRoute><Directory /></ProtectedRoute>} />
               <Route path="/inbox"        element={<ProtectedRoute><SmartInbox /></ProtectedRoute>} />
               <Route path="/inventory"    element={<ProtectedRoute><Inventory /></ProtectedRoute>} />
+              <Route path="/orders"       element={<ProtectedRoute><Orders /></ProtectedRoute>} />
               <Route path="/settings"     element={<ProtectedRoute><Settings /></ProtectedRoute>} />
 
               <Route path="*" element={<NotFound />} />
