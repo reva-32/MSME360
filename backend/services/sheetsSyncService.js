@@ -110,26 +110,26 @@ async function writeBaseline(tenantId, mongoHash, sheetHash) {
   });
 }
 
-async function pushTenantInventory(tenantId) {
+async function pushTenantInventory(tenantId, options = {}) {
   const user = await getTenantSheet(tenantId);
   const items = await Inventory.find({ userId: tenantId, isActive: { $ne: false } }).sort({ name: 1 }).lean();
   const rows = await sheets.readInventory(user.googleSheetId);
   const mongoHash = hashMongoInventory(items);
   const sheetHash = hashSheetRows(rows);
-  checkSyncDirection(user.googleSheetSync, mongoHash, sheetHash, 'push');
+  if (options.resolveConflict !== true) checkSyncDirection(user.googleSheetSync, mongoHash, sheetHash, 'push');
   const result = await sheets.replaceInventory(user.googleSheetId, items);
   const normalizedRows = await sheets.readInventory(user.googleSheetId);
   await writeBaseline(tenantId, mongoHash, hashSheetRows(normalizedRows));
-  return { ...result, synced: true, direction: 'push', conflictChecked: Boolean(user.googleSheetSync?.mongoHash) };
+  return { ...result, synced: true, direction: 'push', conflictChecked: Boolean(user.googleSheetSync?.mongoHash), conflictResolved: options.resolveConflict === true };
 }
 
-async function pullTenantInventory(tenantId) {
+async function pullTenantInventory(tenantId, options = {}) {
   const user = await getTenantSheet(tenantId);
   const rows = await sheets.readInventory(user.googleSheetId);
   const current = await Inventory.find({ userId: tenantId, isActive: { $ne: false } }).sort({ name: 1 }).lean();
   const mongoHash = hashMongoInventory(current);
   const sheetHash = hashSheetRows(rows);
-  checkSyncDirection(user.googleSheetSync, mongoHash, sheetHash, 'pull');
+  if (options.resolveConflict !== true) checkSyncDirection(user.googleSheetSync, mongoHash, sheetHash, 'pull');
 
   const products = rows.map((row) => canonicalRecord({
     ...row,
@@ -186,7 +186,7 @@ async function pullTenantInventory(tenantId) {
   const finalInventory = await Inventory.find({ userId: tenantId, isActive: { $ne: false } }).sort({ name: 1 }).lean();
   await sheets.replaceInventory(user.googleSheetId, finalInventory);
   await writeBaseline(tenantId, hashMongoInventory(finalInventory), hashSheetRows(await sheets.readInventory(user.googleSheetId)));
-  return { success: true, created, updated, rowsRead: rows.length, direction: 'pull', conflictChecked: Boolean(user.googleSheetSync?.mongoHash) };
+  return { success: true, created, updated, rowsRead: rows.length, direction: 'pull', conflictChecked: Boolean(user.googleSheetSync?.mongoHash), conflictResolved: options.resolveConflict === true };
 }
 
 module.exports = {
