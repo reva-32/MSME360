@@ -531,11 +531,14 @@ let savedMessage;
         return { duplicate: true, messageId: id, filtered: false };
       }
       await enqueueReplyDraft(deps, tenantId, id);
-      await enqueueAttachmentOcrJobs(deps, tenantId, id, messageFields.attachments);
     } catch (err) {
       err.messageId = id;
       throw err;
     }
+  }
+
+  if (!filterDecision.filtered) {
+    await enqueueAttachmentOcrJobs(deps, tenantId, id, messageFields.attachments);
   }
 
   // Bounce detection: if this inbound message is a bounce notification,
