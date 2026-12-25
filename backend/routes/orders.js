@@ -317,20 +317,32 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       return sendError(res, 409, `Cannot generate purchase request in "${order.status}" status.`);
     }
 
-    // Collect items that are below their reorderLevel.
+    // Plan replenishment against the proposed order quantity, not only today's stock.
     const lowStockItems = [];
+    const unresolvedItems = [];
     for (const item of order.items) {
-      if (!item.inventoryId) continue;
-      const Inv = mongoose.model('Inventory');
-      const inv = await Inv.findOne({ _id: item.inventoryId, userId: req.userId });
-      if (!inv) continue;
-      const currentStock = inv.availableStock;
-      const reorderLvl = inv.reorderLevel != null ? inv.reorderLevel : inv.lowStockThreshold;
-      if (reorderLvl == null) continue; // no reorder trigger defined
-      if (currentStock <= reorderLvl) {
-        // Compute how many to order to get above reorderLevel (or quantityOverride).
-        const requested = quantityOverride != null ? Math.max(1, quantityOverride) : Math.max(1, reorderLvl - currentStock + 1);
-        lowStockItems.push({ inventoryId: item.inventoryId, productName: item.productName, sku: item.sku, requested });
+      if (!item.inventoryId) {
+        unresolvedItems.push({ productName: item.productName, sku: item.sku || null });
+        continue;
+      }
+      const inv = await Inventory.findOne({ _id: item.inventoryId, userId: req.userId, isActive: { $ne: false } });
+      if (!inv) {
+        unresolvedItems.push({ productName: item.productName, sku: item.sku || null });
+        continue;
+      }
+      const requested = calculateProcurementQuantity({
+        availableStock: inv.availableStock,
+        quantityRequested: item.quantityRequested,
+        reorderLevel: inv.reorderLevel != null ? inv.reorderLevel : inv.lowStockThreshold,
+        quantityOverride,
+      });
+      if (requested > 0) {
+        lowStockItems.push({
+          inventoryId: item.inventoryId,
+          productName: item.productName,
+          sku: item.sku,
+          requested,
+        });
       }
     }
 
@@ -338,12 +350,16 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       return res.status(200).json({
         success: true,
         data: [],
-        message: 'No items are below reorder level.',
+        unresolvedItems,
+        message: unresolvedItems.length
+          ? 'No replenishment was generated. Match the unresolved products to inventory first.'
+          : 'No replenishment is required for this order.',
       });
     }
 
     // For each low-stock item, find the best vendor and create a PurchaseRequest.
     const createdRequests = [];
+    const vendorGaps = [];
     for (const li of lowStockItems) {
       // Find VendorItems for this product (by SKU or name).
       const VendorItemModel = mongoose.model('VendorItem');
@@ -352,18 +368,19 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       const vendors = await VendorItemModel.find(filter).lean();
 
       if (vendors.length === 0) {
-        // No vendor found – skip this item or create a request without vendor.
-        // We'll create a minimal request noting no vendor found.
-        const pr = new PurchaseRequest({
-          userId: req.userId,
-          vendorItemId: null,
-          inventoryId: li.inventoryId,
-          quantityRequested: li.requested,
-          reason: 'No vendor found for SKU: ' + li.sku + '; product: ' + li.productName + '.',
-        });
-        await pr.save();
-        // Also advance the purchase request status to trigger inventory increase later? No – keep as proposed.
-        createdRequests.push({ vendorItem: null, purchaseRequest: pr, note: 'No vendor found' });
+        // No supplier mapping exists yet. Report the gap without creating
+        // a vendor-less request that could not be approved or fulfilled.
+        vendorGaps.push({ productName: li.productName, sku: li.sku || null, inventoryId: li.inventoryId, quantityNeeded: li.requested });
+        continue;
+      }
+
+      const existingRequest = await PurchaseRequest.findOne({
+        userId: req.userId, inventoryId: li.inventoryId,
+        vendorItemId: { $in: vendors.map((vendor) => vendor._id) },
+        status: { $in: ['proposed', 'approved'] },
+      });
+      if (existingRequest) {
+        createdRequests.push({ purchaseRequest: existingRequest, note: 'An open request already exists for this inventory item.' });
         continue;
       }
 
@@ -372,7 +389,8 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       if (ranked.length === 0) {
         const pr = new PurchaseRequest({
           userId: req.userId,
-          vendorItemId: vendors[0].vendorItem._id,
+          orderId: order._id,
+          vendorItemId: vendors[0]._id,
           inventoryId: li.inventoryId,
           quantityRequested: li.requested,
           reason: 'Auto-generated purchase request – vendor ranking unavailable.',
@@ -386,6 +404,7 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
       const top = ranked[0];
       const pr = new PurchaseRequest({
         userId: req.userId,
+        orderId: order._id,
         vendorItemId: top.vendorItem._id,
         inventoryId: li.inventoryId,
         quantityRequested: li.requested,
@@ -398,7 +417,9 @@ router.post('/:id/generate-purchase-request', protect, async (req, res) => {
     return res.status(201).json({
       success: true,
       data: createdRequests,
-      message: 'Purchase requests generated for low-stock items.',
+      vendorGaps,
+      unresolvedItems,
+      message: 'Purchase requests generated for order shortages and reorder requirements.',
     });
   } catch (err) {
     return sendError(res, 500, 'Failed to generate purchase request.', { error: err.message });
