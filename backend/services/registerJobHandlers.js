@@ -5,6 +5,7 @@
  * Keep this shared by the API server, dedicated worker and one-shot scheduler.
  */
 const replyDraftService = require('./replyDraftService');
+const gmailAttachmentOcrService = require('./gmailAttachmentOcrService');
 
 function registerJobHandlers(worker) {
   if (!worker || typeof worker.registerHandler !== 'function') {
@@ -21,6 +22,13 @@ function registerJobHandlers(worker) {
       actor: 'MSME-360 Gmail AI agent',
     });
   });
+  worker.registerHandler('gmail_attachment_ocr', async (payload) => {
+    if (!payload || !payload.tenantId || !payload.messageId || !payload.attachmentId) {
+      throw new Error('gmail_attachment_ocr job requires tenantId, messageId and attachmentId.');
+    }
+    return gmailAttachmentOcrService.processGmailAttachment(payload);
+  });
+
 }
 
 module.exports = registerJobHandlers;
