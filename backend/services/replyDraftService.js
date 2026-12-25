@@ -18,6 +18,7 @@
 
 const DecisionEvent = require('../models/DecisionEvent');
 const Message = require('../models/Message');
+const Order = require('../models/Order');
 const defaultAnalyzer = require('./messageAnalyzer');
 const defaultContextService = require('./contextService');
 const defaultDraftService = require('./draftService');
@@ -407,6 +408,7 @@ function createReplyDraftService(overrides = {}) {
   const deps = {
     DecisionEvent,
     Message,
+    Order,
     messageAnalyzer: defaultAnalyzer,
     contextService: defaultContextService,
     draftService: defaultDraftService,
@@ -588,6 +590,65 @@ function createReplyDraftService(overrides = {}) {
       };
     }
 
+    // Create a proposed order only when every extracted product has a
+    // concrete positive quantity. It is never confirmed or sent automatically.
+    let proposedOrder = null;
+    const orderModel = deps.Order || Order;
+    const orderProducts = analysis.products || [];
+    const completeOrder = analysis.intent === 'order'
+      && orderProducts.length > 0
+      && orderProducts.every((product) => Number.isInteger(product.quantity) && product.quantity > 0);
+    if (completeOrder && messagePlain._id && (deps.Order || Order.db.readyState === 1)) {
+      const sourceMessageId = messagePlain._id;
+      try {
+        proposedOrder = await orderModel.findOne({ userId, sourceMessageId });
+        if (!proposedOrder) {
+          const lineItems = orderProducts.map((product) => ({
+            productName: [product.brand, product.name, product.variant].filter(Boolean).join(' '),
+            sku: product.sku || null,
+            quantityRequested: product.quantity,
+            unit: product.unit || 'pcs',
+          }));
+          proposedOrder = await orderModel.createFromEmail(userId, lineItems, {
+            sourceMessageId,
+            requestedDeliveryDate: analysis.requested_delivery_date,
+            recipientName: analysis.customer_details?.name || context.customer?.name || null,
+            recipientEmail: analysis.customer_details?.email || context.customer?.email || null,
+            shippingAddress: analysis.customer_details?.address || null,
+          });
+        }
+        analysis.proposedOrderId = idToString(proposedOrder?._id);
+        if (analysis.proposedOrderId) {
+          if (deps.Message?.updateOne && messagePlain._id) {
+            await deps.Message.updateOne(
+              { _id: messagePlain._id, tenantId: userId },
+              { $set: { 'aiAnalysis.proposedOrderId': analysis.proposedOrderId } }
+            );
+          }
+          if (deps.DecisionEvent?.updateOne && event?._id) {
+            await deps.DecisionEvent.updateOne(
+              { _id: event._id, userId },
+              { $set: { 'content.aiAnalysis.proposedOrderId': analysis.proposedOrderId } }
+            );
+          }
+        }
+      } catch (orderError) {
+        // Duplicate-key races are safe: retrieve the order created by the
+        // competing webhook delivery. Other failures are flagged for review.
+        if (orderError?.code === 11000) {
+          proposedOrder = await orderModel.findOne({ userId, sourceMessageId });
+          if (proposedOrder) analysis.proposedOrderId = idToString(proposedOrder._id);
+        } else {
+          analysis.needs_attention = true;
+          analysis.attention_reasons = [
+            'The order proposal could not be saved; owner must review the message manually.',
+            ...(analysis.attention_reasons || []),
+          ];
+          analysis.attention_reason = analysis.attention_reasons.join(' ');
+        }
+      }
+    }
+
     const composed = composeGroundedReply({ analysis, context });
     let finalReplyText = composed.text;
     let contextualReplyUsed = false;
@@ -626,7 +687,7 @@ function createReplyDraftService(overrides = {}) {
       finalText: finalReplyText,
       status: 'ready',
       analysis: composed.analysis,
-      contextMeta: context.meta || null,
+      contextMeta: { ...(context.meta || {}), proposedOrderId: proposedOrder?._id ? idToString(proposedOrder._id) : null },
       actor: params.actor,
       note: contextualReplyUsed ? 'Generated with Gemini using extracted message facts and tenant business context.' : 'Generated from deterministic analysis and tenant business context.',
     });
