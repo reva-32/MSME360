@@ -34,6 +34,10 @@ const OrderSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Source message makes AI-proposed orders idempotent across webhook retries.
+    sourceMessageId: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
+    requestedDeliveryDate: { type: String, trim: true, default: null },
+
     // Extracted line-items from the order email.
     // Each item ties to an Inventory SKU/product and a quantity requested.
     items: [
@@ -49,6 +53,8 @@ const OrderSchema = new mongoose.Schema(
         unit: { type: String, trim: true, default: 'pcs' },
         // Stored reference to the Inventory _id if resolved, for audit.
         inventoryId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        availableStockAtProposal: { type: Number, min: 0, default: null },
+        stockStatus: { type: String, enum: ['available', 'shortage', 'unmatched'], default: 'unmatched' },
       },
     ],
 
@@ -60,6 +66,20 @@ const OrderSchema = new mongoose.Schema(
     recipientName: { type: String, trim: true, default: null },
     recipientEmail: { type: String, trim: true, lowercase: true, default: null },
     shippingAddress: { type: String, trim: true, default: null },
+
+    shipmentTracking: {
+      carrier: { type: String, trim: true, default: null },
+      trackingNumber: { type: String, trim: true, default: null },
+      trackingUrl: { type: String, trim: true, default: null },
+      status: { type: String, enum: ['not_shipped', 'label_created', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'exception'], default: 'not_shipped' },
+      estimatedDelivery: { type: Date, default: null },
+      updatedAt: { type: Date, default: null },
+      events: [{
+        status: { type: String, required: true },
+        note: { type: String, trim: true, default: '' },
+        at: { type: Date, default: Date.now },
+      }],
+    },
 
     // Audit fields.
     history: [
@@ -85,6 +105,7 @@ const OrderSchema = new mongoose.Schema(
 // Index for fast tenant-scoped queries.
 OrderSchema.index({ userId: 1, status: 1 });
 OrderSchema.index({ userId: 1, status: 'proposed' });
+OrderSchema.index({ userId: 1, sourceMessageId: 1 }, { unique: true, partialFilterExpression: { sourceMessageId: { $type: 'objectId' } } });
 
 // Method: advance status with history logging.
 OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
@@ -107,36 +128,8 @@ OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
 
   // Perform state-transition guards.
   const transition = { from: oldStatus, to: newStatus };
-  if (transition.from === 'proposed' && transition.to === 'confirmed') {
-    // Validate that all items have sufficient stock before confirming.
-    // This is a guard; the actual atomic deduct happens in the route/service.
-    const Inventory = mongoose.model('Inventory');
-    for (const item of this.items) {
-      if (item.inventoryId) {
-        const inv = Inventory.findById(item.inventoryId);
-        if (!inv || inv.availableStock < item.quantityRequested) {
-          throw new Error(
-            `Insufficient stock for ${item.productName} (SKU: ${item.sku}), requested ${item.quantityRequested}, available ${inv ? inv.availableStock : 0}`
-          );
-        }
-      }
-    }
-  }
-
   if (transition.from === 'confirmed' && transition.to === 'fulfilled') {
     // Mark as fulfilled; no stock change here (already deducted on confirm).
-  }
-
-  if (transition.from === 'confirmed' && transition.to === 'cancelled') {
-    // Restore reserved/deducted stock for each item that has an inventory ref.
-    const Inventory = mongoose.model('Inventory');
-    for (const item of this.items) {
-      if (item.inventoryId) {
-        Inventory.findByIdAndUpdate(item.inventoryId, {
-          $inc: { availableStock: item.quantityRequested },
-        });
-      }
-    }
   }
 
   // Update status and timestamps.
@@ -152,43 +145,36 @@ OrderSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
 };
 
 /** Static: create a proposed order from analyzed email line-items. */
-OrderSchema.statics.createFromEmail = async function (userId, lineItems) {
-  // lineItems: [{ productName, sku, quantityRequested, unit }]
-
-  // Dynamically load Inventory model to avoid ordering dependencies.
+OrderSchema.statics.createFromEmail = async function (userId, lineItems, metadata = {}) {
   const Inventory = mongoose.model('Inventory');
-
-  // Build order items, trying to resolve each to an Inventory record.
   const resolvedItems = [];
   for (const li of lineItems) {
     let inventoryId = null;
-    // Try resolve by SKU first, then by name.
-    let query = { userId, isActive: true };
-    if (li.sku) {
-      query.sku = li.sku;
-    } else {
-      query.name = new RegExp(`^${li.productName}$`, 'i');
-    }
-    const inv = Inventory.findOne(query);
+    const quantity = Number(li.quantityRequested);
+    if (!Number.isInteger(quantity) || quantity < 1) throw new Error(`Invalid quantity for ${li.productName || 'order item'}.`);
+    const query = { userId, isActive: { $ne: false } };
+    if (li.sku) query.sku = li.sku;
+    else query.$or = [{ name: li.productName }, { aliases: li.productName }];
+    const inv = await Inventory.findOne(query);
     if (inv) inventoryId = inv._id;
-
     resolvedItems.push({
-      productName: li.productName,
-      sku: li.sku || null,
-      quantityRequested: li.quantityRequested,
-      unit: li.unit || 'pcs',
-      inventoryId,
+      productName: li.productName, sku: li.sku || null,
+      quantityRequested: quantity, unit: li.unit || 'pcs', inventoryId,
+      availableStockAtProposal: inv ? Number(inv.availableStock || 0) : null,
+      stockStatus: !inv ? 'unmatched' : Number(inv.availableStock || 0) >= quantity ? 'available' : 'shortage',
     });
   }
-
   const order = new this({
-    userId,
-    status: 'proposed',
-    items: resolvedItems,
+    userId, status: 'proposed', items: resolvedItems,
+    sourceMessageId: metadata.sourceMessageId || null,
+    requestedDeliveryDate: metadata.requestedDeliveryDate || null,
+    recipientName: metadata.recipientName || null,
+    recipientEmail: metadata.recipientEmail || null,
+    shippingAddress: metadata.shippingAddress || null,
+    history: [{ action: 'proposed', fromStatus: null, toStatus: 'proposed', changedBy: 'AI analysis', note: 'Proposed from an inbound customer message; owner approval required.', at: new Date() }],
     totalItems: resolvedItems.length,
-    totalQuantity: resolvedItems.reduce((sum, i) => sum + i.quantityRequested, 0),
+    totalQuantity: resolvedItems.reduce((sum, item) => sum + item.quantityRequested, 0),
   });
-
   return order.save();
 };
 

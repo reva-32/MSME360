@@ -2,6 +2,8 @@
 
 const User = require('../models/user');
 const { parseGmailMessage } = require('./gmailClient');
+const { encryptSecret, decryptSecret } = require('../utils/secretBox');
+const env = require('../config/env');
 
 // Loaded lazily so importing this module (and running sync unit tests with
 // injected Gmail clients) does not pay the large googleapis startup cost.
@@ -70,24 +72,24 @@ async function getOAuth2ClientForTenant(tenantId) {
 
   const google = loadGoogleApis();
   const oauth2Client = new google.auth.OAuth2(
-    process.env.GMAIL_CLIENT_ID,
-    process.env.GMAIL_CLIENT_SECRET,
-    process.env.GMAIL_REDIRECT_URI
+    env.googleClientId,
+    env.googleClientSecret,
+    env.googleRedirectUri
   );
 
   oauth2Client.setCredentials({
-    access_token: user.googleAccessToken,
-    refresh_token: user.googleRefreshToken,
-    expiry_date: user.googleTokenExpiry ? new Date(user.googleTokenExpiry).getTime() : undefined,
+    access_token: decryptSecret(user.googleAccessToken),
+    refresh_token: decryptSecret(user.googleRefreshToken),
+    expiry_date: user.googleTokenExpiry ? Number(user.googleTokenExpiry) : undefined,
   });
 
   // Event listener: triggered automatically by googleapis when the access_token expires
   oauth2Client.on('tokens', async (tokens) => {
     console.log(`[Gmail OAuth] Access token refreshed for tenant ${tenantId}.`);
 
-    user.googleAccessToken = tokens.access_token;
-    if (tokens.refresh_token) user.googleRefreshToken = tokens.refresh_token;
-    if (tokens.expiry_date) user.googleTokenExpiry = new Date(tokens.expiry_date);
+    user.googleAccessToken = encryptSecret(tokens.access_token);
+    if (tokens.refresh_token) user.googleRefreshToken = encryptSecret(tokens.refresh_token);
+    if (tokens.expiry_date) user.googleTokenExpiry = Number(tokens.expiry_date);
 
     await user.save();
     console.log(`[Gmail OAuth] Tokens persisted for tenant ${tenantId}.`);
@@ -115,6 +117,26 @@ async function fetchMessageById(tenantId, messageId) {
     console.error(`[Gmail Service] Fetching message ${messageId} failed:`, error.message);
     throw error;
   }
+}
+
+/**
+ * Download a Gmail attachment only when explicitly requested by the OCR job.
+ * Attachment bytes are never persisted in MongoDB or included in AI prompts.
+ */
+async function fetchAttachment(tenantId, messageId, attachmentId, options = {}) {
+  if (!messageId || !attachmentId) throw new Error('messageId and attachmentId are required.');
+  const auth = await getOAuth2ClientForTenant(tenantId);
+  const gmail = loadGoogleApis().gmail({ version: 'v1', auth });
+  const response = await gmail.users.messages.attachments.get({
+    userId: 'me',
+    messageId: String(messageId),
+    id: String(attachmentId),
+  });
+  const encoded = response.data?.data || '';
+  const buffer = Buffer.from(String(encoded).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+  const maxBytes = Number(options.maxBytes) || 10 * 1024 * 1024;
+  if (buffer.length > maxBytes) throw new Error('Attachment exceeds the 10 MB OCR limit.');
+  return buffer;
 }
 
 /**
@@ -253,7 +275,8 @@ async function setupPubSubWatch(tenantId) {
     const auth = await getOAuth2ClientForTenant(tenantId);
     const gmail = loadGoogleApis().gmail({ version: 'v1', auth });
 
-    const topicName = process.env.GMAIL_PUBSUB_TOPIC;
+    const topicName = env.googlePubsubTopic;
+    if (!topicName) throw new Error('GOOGLE_PUBSUB_TOPIC is not configured.');
 
     const response = await gmail.users.watch({
       userId: 'me',
@@ -289,6 +312,7 @@ module.exports = {
   getOAuth2ClientForTenant,
   isGmailReconnectError,
   fetchMessageById,
+  fetchAttachment,
   listHistory,
   listNewMessageIds,
   listRecentInboxMessageIds,

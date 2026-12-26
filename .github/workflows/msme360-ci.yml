@@ -1,8 +1,9 @@
 name: MSME-360 CI
+# Run the same checks on the active feature branch before it is merged.
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/msme360-ai-inventory-live-ops]
   pull_request:
     branches: [main]
 
@@ -31,11 +32,15 @@ jobs:
         working-directory: backend
 
       - name: Smoke-test critical service imports
-        run: node -e "for (const route of ['auth', 'billing', 'finance', 'settings', 'ingest', 'search', 'entities', 'webhook', 'messages', 'drafts', 'integrations']) require('./routes/' + route); require('./services/deliveryService'); require('./services/gmailSyncService'); console.log('Production routes and critical services loaded successfully')"
+        run: node -e "for (const route of ['auth', 'billing', 'finance', 'settings', 'ingest', 'search', 'entities', 'webhook', 'messages', 'drafts', 'integrations', 'inventory', 'orders']) require('./routes/' + route); require('./services/deliveryService'); require('./services/gmailSyncService'); require('./services/registerJobHandlers'); console.log('Production routes and critical services loaded successfully')"
         working-directory: backend
 
       - name: Run backend tests
         run: npm test
+        working-directory: backend
+
+      - name: Verify order workflow and Google key helpers
+        run: node --test tests/orderWorkflow.test.js tests/googleKey.test.js tests/gmailAttachmentOcr.test.js tests/sheetsSyncService.test.js tests/shipmentTracking.test.js tests/registerJobHandlers.test.js
         working-directory: backend
 
       - name: Install frontend dependencies

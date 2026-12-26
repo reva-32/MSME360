@@ -163,11 +163,35 @@ const BASE_CONTEXT = {
   meta: { missing: [], counts: { products: 1 } },
 };
 
+function createFakeOrderModel() {
+  const orders = [];
+  return {
+    orders,
+    async findOne(filter = {}) {
+      return orders.find((order) => order.userId === filter.userId
+        && order.sourceMessageId === filter.sourceMessageId) || null;
+    },
+    async createFromEmail(userId, lineItems, metadata = {}) {
+      const order = {
+        _id: `order-${orders.length + 1}`,
+        userId,
+        sourceMessageId: metadata.sourceMessageId,
+        requestedDeliveryDate: metadata.requestedDeliveryDate,
+        items: lineItems,
+        status: 'proposed',
+      };
+      orders.push(order);
+      return order;
+    },
+  };
+}
+
 function makeHarness({
   events = [clone(BASE_EVENT)],
   messages = [clone(BASE_MESSAGE)],
   analysis,
   context = clone(BASE_CONTEXT),
+  orderModel,
 } = {}) {
   const DraftModel = createFakeDraftModel();
   const draftService = createDraftService({ DraftModel });
@@ -177,6 +201,7 @@ function makeHarness({
   const service = createReplyDraftService({
     DecisionEvent: createFakeEventModel(events),
     Message: createFakeMessageModel(messages),
+    Order: orderModel,
     analyzeMessage: async () => {
       analyzeCalls += 1;
       return typeof analysis === 'function' ? analysis() : analysis;
@@ -192,6 +217,7 @@ function makeHarness({
     service,
     DraftModel,
     draftService,
+    orderModel,
     get analyzeCalls() {
       return analyzeCalls;
     },
@@ -200,6 +226,42 @@ function makeHarness({
     },
   };
 }
+
+test('creates one owner-reviewable order proposal from a complete order message', async () => {
+  const orderModel = createFakeOrderModel();
+  const analysis = {
+    intent: 'order',
+    confidence: 0.94,
+    needs_attention: false,
+    summary: 'Order for 10 steel bottles',
+    products: [{ name: 'Steel Bottle', quantity: 10, unit: 'piece', sku: 'SB-1' }],
+    requested_delivery_date: '2026-01-15',
+    customer_details: { name: 'Asha Rao', email: 'asha@example.com' },
+  };
+  const { service } = makeHarness({ analysis, orderModel });
+
+  const firstDraft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
+  const secondDraft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
+
+  assert.equal(orderModel.orders.length, 1);
+  assert.equal(orderModel.orders[0].status, 'proposed');
+  assert.equal(orderModel.orders[0].sourceMessageId, 'msg-1');
+  assert.equal(orderModel.orders[0].items[0].quantityRequested, 10);
+  assert.equal(orderModel.orders[0].requestedDeliveryDate, '2026-01-15');
+  assert.equal(firstDraft.contextMeta.proposedOrderId, 'order-1');
+  assert.equal(secondDraft.contextMeta.proposedOrderId, 'order-1');
+});
+
+test('does not create an order proposal when any product quantity is missing', async () => {
+  const orderModel = createFakeOrderModel();
+  const analysis = {
+    intent: 'order',
+    confidence: 0.8,
+    products: [{ name: 'Steel Bottle', quantity: null }],
+  };
+  await makeHarness({ analysis, orderModel }).service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
+  assert.equal(orderModel.orders.length, 0);
+});
 
 test('generates grounded ready drafts for order, enquiry, complaint and payment intents', async () => {
   const cases = [
@@ -307,7 +369,7 @@ test('never invents prices, stock or delivery promises when records are missing'
 
   const draft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
 
-  assert.match(draft.aiText, /do not have confirmed catalogue, pricing or stock information/i);
+  assert.match(draft.aiText, /verify the available options, pricing and stock/i);
   assert.doesNotMatch(draft.aiText, /INR\s*\d/);
   assert.equal(draft.analysis.needs_attention, true);
   assert.ok(draft.analysis.attention_reasons.some((r) => /Copper Wire/.test(r)));
@@ -378,7 +440,7 @@ test('context retrieval failure falls back safely and flags owner attention', as
 
   const draft = await service.generateReplyDraft({ userId: 'tenant-a', eventId: 'event-1' });
   assert.equal(draft.status, 'ready');
-  assert.match(draft.aiText, /do not have confirmed catalogue, pricing or stock information/i);
+  assert.match(draft.aiText, /verify the available options, pricing and stock/i);
   assert.doesNotMatch(draft.aiText, /INR\s*\d/);
   assert.equal(draft.analysis.needs_attention, true);
   assert.ok(draft.analysis.attention_reasons.some((r) => /Business context could not be loaded/i.test(r)));

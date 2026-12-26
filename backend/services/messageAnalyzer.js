@@ -16,7 +16,8 @@
 
 const classifierService = require('./classifierService');
 const defaultGroqService = require('./groqService');
-const { parseGmailMessage } = require('./gmailClient');
+const defaultGeminiService = require('./geminiService');
+const { parseGmailMessage, stripQuotedHistory } = require('./gmailClient');
 const { parseJsonText } = require('./groqService');
 
 const ANALYSIS_INTENTS = Object.freeze([
@@ -54,6 +55,9 @@ const OUTPUT_SCHEMA = Object.freeze({
   products: [
     {
       name: 'string',
+      brand: 'string | null',
+      variant: 'string | null',
+      sku: 'string | null',
       quantity: 'number | null',
       unit: 'string | null',
       quoted_price: 'number | null',
@@ -83,7 +87,10 @@ ANALYSIS RULES:
 - Return ONLY one valid JSON object matching the provided schema. No markdown, no prose.
 - "intent" must be exactly one of: order, enquiry, complaint, payment, other.
 - "confidence" must be a number from 0 to 1 reflecting certainty about the extracted analysis. If the message is ambiguous, incomplete, contradictory, or uncertain, lower confidence and set "needs_attention": true.
-- Extract ONLY facts explicitly present in the email. NEVER invent, guess, calculate, or complete product names, quantities, quoted prices, currencies, delivery dates, or customer details.
+- Extract EVERY distinct product line mentioned, including unnumbered items in a list. Never omit a product just because its quantity is missing.
+- Keep brand, model, size and variant attached to the correct product.
+- Distinguish customer-requested delivery dates from email sent/received timestamps and quoted-thread timestamps; timestamps are NEVER product details or requested delivery dates.
+- Extract ONLY facts explicitly present in the latest customer message. NEVER invent, guess, calculate, or complete product names, quantities, quoted prices, currencies, delivery dates, or customer details.
 - If a product field, price, quantity, date, or customer detail is not stated, use null. If no products are stated, use [].
 - "quoted_price" is a price explicitly mentioned in the email (not a total you calculated). Keep the currency only if stated or clearly indicated; otherwise null.
 - "requested_delivery_date" must be YYYY-MM-DD only if explicitly stated or unambiguous; otherwise null.
@@ -99,6 +106,20 @@ function firstString(...values) {
     if (typeof value === 'string' && value.trim()) return value;
   }
   return '';
+}
+
+function cleanInlineQuotedHistory(value) {
+  let body = typeof value === 'string' ? value.replace(/\r\n/g, '\n') : '';
+  const markers = [
+    /\s+On\s+[^\n]{1,220}\bwrote:\s*[\s\S]*$/i,
+    /\s*[-_]{2,}\s*Original Message\s*[-_]{2,}[\s\S]*$/i,
+    /\n\s*From:\s*[^\n]+\n\s*Sent:\s*[^\n]+\n[\s\S]*$/i,
+  ];
+  for (const marker of markers) {
+    const match = marker.exec(body);
+    if (match && match.index > 0) body = body.slice(0, match.index);
+  }
+  return body.trim();
 }
 
 function normalizeInput(input) {
@@ -118,7 +139,7 @@ function normalizeInput(input) {
     }
   }
 
-  const body = firstString(
+  const rawBody = firstString(
     data.aiText,
     data.cleanText,
     data.text,
@@ -127,6 +148,7 @@ function normalizeInput(input) {
     data.message,
     ''
   );
+  const body = cleanInlineQuotedHistory(stripQuotedHistory(rawBody));
   const subject = firstString(data.subject, data.headers?.subject, '');
   const from = firstString(data.from, data.sender, data.headers?.from, '');
 
@@ -231,6 +253,13 @@ function validateProduct(rawProduct, index, errors) {
     }
   }
 
+  const brand = normalizeNullableString(rawProduct.brand);
+  const variant = normalizeNullableString(rawProduct.variant ?? rawProduct.size);
+  const sku = normalizeNullableString(rawProduct.sku);
+  if (brand === undefined || variant === undefined || sku === undefined) {
+    errors.push(`products[${index}] brand, variant and sku must be strings or null`);
+    return null;
+  }
   const unit = normalizeNullableString(rawProduct.unit);
   if (unit === undefined) {
     errors.push(`products[${index}].unit must be a string or null`);
@@ -499,7 +528,8 @@ async function runFallbackClassifier(deps, input, options, reason) {
     options.fallbackClassifier ||
     deps.aiClassifier;
 
-  const fullText = `Subject: ${input.subject}\n${input.body}`.trim();
+  const fullText = `Subject: ${input.subject}
+${input.body}`.trim();
   let classification = null;
 
   try {
@@ -586,9 +616,37 @@ async function callGroq(deps, options, prompt) {
   return raw;
 }
 
+async function callGemini(deps, options, prompt) {
+  const extractor = options.geminiService || deps.geminiService;
+  if (!extractor || typeof extractor.extractJson !== 'function') {
+    const err = new Error('Gemini extraction client is unavailable.');
+    err.code = 'GEMINI_CLIENT_UNAVAILABLE';
+    throw err;
+  }
+  return extractor.extractJson(`${SYSTEM_PROMPT}
+
+${prompt}`, OUTPUT_SCHEMA);
+}
+
+async function callPrimaryModel(deps, options, prompt) {
+  const useGemini = options.provider === 'gemini' ||
+    (options.provider !== 'groq' && Boolean(process.env.GEMINI_API_KEY));
+  if (!useGemini) return callGroq(deps, options, prompt);
+  try {
+    return await callGemini(deps, options, prompt);
+  } catch (geminiError) {
+    const groqConfigured = Boolean(options.groqService || options.groq || options.callGroq ||
+      options.extractJson || (deps.groqService && process.env.GROQ_API_KEY));
+    if (!groqConfigured) throw geminiError;
+    console.warn('[MessageAnalyzer] Gemini provider failed; trying configured Groq fallback:', geminiError.code || geminiError.name);
+    return callGroq(deps, options, prompt);
+  }
+}
+
 function createMessageAnalyzer(overrides = {}) {
   const deps = {
     groqService: defaultGroqService,
+    geminiService: defaultGeminiService,
     aiClassifier: classifierService,
     ...overrides,
   };
@@ -610,9 +668,9 @@ function createMessageAnalyzer(overrides = {}) {
 
     let rawResponse;
     try {
-      rawResponse = await callGroq(deps, opts, prompt);
+      rawResponse = await callPrimaryModel(deps, opts, prompt);
     } catch (err) {
-      const reason = `Groq analysis failed (${err?.code || err?.name || 'error'}).`;
+      const reason = `AI provider analysis failed (${err?.code || err?.name || 'error'}).`;
       console.warn(`[MessageAnalyzer] ${reason} ${err?.message || ''}`.trim());
       return runFallbackClassifier(deps, normalized, opts, reason);
     }
@@ -622,7 +680,7 @@ function createMessageAnalyzer(overrides = {}) {
         deps,
         normalized,
         opts,
-        'Groq returned malformed or non-JSON output.'
+        'AI provider returned malformed or non-JSON output.'
       );
     }
 
@@ -635,7 +693,7 @@ function createMessageAnalyzer(overrides = {}) {
         deps,
         normalized,
         opts,
-        'Groq returned a response that failed schema validation.'
+        'AI provider returned a response that failed schema validation.'
       );
     }
 
@@ -664,6 +722,7 @@ module.exports = {
   normalizeInput,
   buildEmailPrompt,
   extractFallbackProducts,
+  cleanInlineQuotedHistory,
   summarizeFallbackProducts,
   ANALYSIS_INTENTS,
   INTENTS,

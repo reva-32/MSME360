@@ -27,9 +27,13 @@ const PurchaseRequestSchema = new mongoose.Schema(
     vendorItemId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'VendorItem',
-      required: true,
+      required: false,
+      default: null,
       index: true,
     },
+
+    // Customer order that caused this replenishment request, when applicable.
+    orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', default: null, index: true },
 
     // The Inventory record that will receive the stock once approved/received.
     inventoryId: {
@@ -61,6 +65,22 @@ const PurchaseRequestSchema = new mongoose.Schema(
     // Approval tracking.
     approvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     approvedAt: { type: Date, default: null },
+    receivedAt: { type: Date, default: null },
+    cancelledAt: { type: Date, default: null },
+
+    supplierTracking: {
+      carrier: { type: String, trim: true, default: null },
+      trackingNumber: { type: String, trim: true, default: null },
+      trackingUrl: { type: String, trim: true, default: null },
+      status: { type: String, enum: ['not_shipped', 'label_created', 'picked_up', 'in_transit', 'out_for_delivery', 'delivered', 'exception'], default: 'not_shipped' },
+      estimatedDelivery: { type: Date, default: null },
+      updatedAt: { type: Date, default: null },
+      events: [{
+        status: { type: String, required: true },
+        note: { type: String, trim: true, default: '' },
+        at: { type: Date, default: Date.now },
+      }],
+    },
 
     // Audit history.
     history: [
@@ -70,6 +90,8 @@ const PurchaseRequestSchema = new mongoose.Schema(
           enum: ['proposed', 'approved', 'received', 'cancelled'],
           required: true,
         },
+        fromStatus: { type: String, default: null },
+        toStatus: { type: String, default: null },
         changedBy: { type: String, trim: true },
         note: { type: String, trim: true },
         at: { type: Date, default: Date.now },
@@ -85,7 +107,7 @@ PurchaseRequestSchema.index({
   userId: 1,
   vendorItemId: 1,
   status: 1,
-}, { unique: true, partialFilterExpression: { status: { $in: ['proposed', 'approved'] } } });
+}, { unique: true, partialFilterExpression: { status: { $in: ['proposed', 'approved'] }, vendorItemId: { $type: 'objectId' } } });
 
 // Method: advance status with history logging.
 PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, note) {
@@ -95,6 +117,10 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
   }
   const oldStatus = this.status;
   if (oldStatus === newStatus) return this;
+  const allowed = { proposed: ['approved', 'cancelled'], approved: ['received', 'cancelled'] };
+  if (!allowed[oldStatus]?.includes(newStatus)) {
+    throw new Error(`Invalid purchase request transition: ${oldStatus} → ${newStatus}`);
+  }
 
   const historyEntry = {
     action: newStatus,
@@ -106,7 +132,7 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
   };
 
   this.status = newStatus;
-  if (newStatus === 'approved') this.approvedBy = changedBy || 'owner';
+  if (newStatus === 'approved') this.approvedBy = mongoose.Types.ObjectId.isValid(changedBy) ? changedBy : null;
   if (newStatus === 'approved') this.approvedAt = new Date();
   if (newStatus === 'received') this.receivedAt = new Date();
   if (newStatus === 'cancelled') this.cancelledAt = new Date();
@@ -119,7 +145,7 @@ PurchaseRequestSchema.methods.advanceStatus = function (newStatus, changedBy, no
 /** Static: list requests for a tenant with optional status filter. */
 PurchaseRequestSchema.statics.listByTenant = async function (userId, status) {
   const filter = status ? { userId, status } : { userId };
-  return this.find(filter).sort({ proposedAt: -1 });
+  return this.find(filter).sort({ createdAt: -1 });
 };
 
 /** Static: find one open request per vendorItem (proposed or approved). */

@@ -96,6 +96,10 @@ const MessageSchema = new mongoose.Schema({
   summary: {
     type: String
   },
+  aiAnalysis: {
+    type: mongoose.Schema.Types.Mixed,
+    default: null,
+  },
   receivedAt: {
     type: Date
   },

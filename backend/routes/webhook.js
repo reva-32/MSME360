@@ -27,5 +27,7 @@ router.post('/email', upload.any(), webhookController.receiveEmail);
  * Gmail Webhook Endpoint (Pub/Sub Push)
  */
 router.post('/gmail', webhookController.receiveGmailWebhook);
+router.post('/gmail/maintenance', webhookController.runGmailMaintenance);
+router.post('/sheets', webhookController.receiveSheetsChangeNotification);
 
 module.exports = router;

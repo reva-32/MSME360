@@ -27,6 +27,10 @@ const inventorySchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    aliases: { type: [String], default: [] },
+    brand: { type: String, trim: true, default: null },
+    model: { type: String, trim: true, default: null },
+    variant: { type: String, trim: true, default: null },
     // Hindsight: vendor reference
     vendorId: {
       type: mongoose.Schema.Types.ObjectId,
@@ -101,5 +105,8 @@ const inventorySchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+inventorySchema.index({ userId: 1, sku: 1 }, { sparse: true });
+inventorySchema.index({ userId: 1, name: 1 });
 
 module.exports = mongoose.model('Inventory', inventorySchema);

@@ -198,101 +198,25 @@ exports.gmailStatus = async (req, res) => {
  */
 exports.manualSync = async (req, res) => {
   try {
-    const user = await User.findById(req.userId);
-    if (!user || !user.googleRefreshToken) {
-      return res.status(400).json({ error: 'Gmail not connected. Please connect Gmail first.' });
+    const user = await User.findById(req.userId).select('googleRefreshToken googleEmail gmailReconnectRequired');
+    if (!user || !user.googleRefreshToken || user.gmailReconnectRequired) {
+      return res.status(400).json({ error: 'Gmail not connected. Please reconnect Gmail first.' });
     }
 
-    let gmail;
-    let auth;
-    try {
-      ({ gmail, auth } = getAuthedGmail(user));
-    } catch (err) {
-      if (err.message?.includes('INTEGRATION_ENCRYPTION_KEY')) {
-        return res.status(503).json({ error: 'Server encryption key is not configured.' });
-      }
-      throw err;
-    }
-
-    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 20));
-    const listRes = await gmail.users.messages.list({
-      userId: 'me',
-      maxResults: limit,
-      labelIds: ['INBOX'],
-      q: user.googleEmail ? `-from:${user.googleEmail}` : undefined,
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const syncService = require('../services/gmailSyncService');
+    const result = await syncService.syncGmailForTenant(req.userId, {
+      trigger: 'manual',
+      maxMessages: limit,
     });
 
-    const messageList = listRes.data.messages || [];
-    if (messageList.length === 0) {
-      return res.json({ synced: 0, skipped: 0, errors: [], total: 0 });
-    }
-
-    let synced = 0;
-    let skipped = 0;
-    const errors = [];
-
-    for (const { id: messageId } of messageList) {
-      let msgRes;
-      try {
-        msgRes = await gmail.users.messages.get({ userId: 'me', id: messageId, format: 'full' });
-      } catch (err) {
-        errors.push('Could not fetch one message');
-        continue;
-      }
-
-      const parsed = parseGmailMessage(msgRes.data, user.googleEmail);
-      if (parsed.labelIds.includes('SENT')) { skipped += 1; continue; }
-      const senderEmail = extractEmail(parsed.from);
-      if (senderEmail && senderEmail === String(user.googleEmail || '').toLowerCase()) {
-        skipped += 1;
-        continue;
-      }
-
-      const result = await saveInboundMessage({
-        userId: user._id,
-        provider: 'gmail',
-        accountId: String(user.googleEmail || '').toLowerCase(),
-        externalMessageId: parsed.id,
-        senderId: senderEmail,
-        senderName: extractName(parsed.from),
-        senderEmail,
-        text: parsed.body || parsed.snippet,
-        subject: parsed.subject,
-        timestamp: parsed.date ? new Date(parsed.date) : new Date(),
-        threadId: parsed.threadId,
-        rfcMessageId: parsed.rfcMessageId,
-        references: parsed.references,
-        metadata: { labelIds: parsed.labelIds },
-      });
-
-      if (result.duplicate) {
-        skipped += 1;
-      } else {
-        synced += 1;
-
-        // The manual inbox path uses saveInboundMessage directly rather than
-        // gmailSyncService, so enqueue the same AI-draft job for new events.
-        if (result.event?._id) {
-          try {
-            const tenantId = String(user._id);
-            const eventId = String(result.event._id);
-            const bucket = Math.floor(Date.now() / (5 * 60 * 1000));
-            await require('../services/jobWorker').enqueueJob({
-              type: 'ai_reply_draft',
-              payload: { tenantId, eventId },
-              dedupeKey: `ai_reply_draft:${tenantId}:${eventId}:${bucket}`,
-              runAt: new Date(),
-            });
-          } catch (queueErr) {
-            errors.push('Message synced, but its AI reply draft could not be queued');
-            console.warn('⚠️ Manual Gmail AI draft could not be queued:', queueErr.message);
-          }
-        }
-      }
-    }
-
-    await persistRefreshedTokens(User, user._id, auth.credentials);
-    return res.json({ synced, skipped, errors, total: messageList.length });
+    return res.json({
+      synced: result.saved || 0,
+      skipped: (result.duplicates || 0) + (result.filtered || 0),
+      errors: [],
+      total: result.processed || 0,
+      cursor: result.cursor || null,
+    });
   } catch (err) {
     console.error('❌ Manual Gmail sync error:', err.message);
     return res.status(500).json({ error: 'Gmail sync failed. Please reconnect if the problem persists.' });

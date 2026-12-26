@@ -28,6 +28,7 @@ const env = {
   jwtExpiresIn: readEnv('JWT_EXPIRES_IN') || '7d',
 
   groqApiKey: readEnv('GROQ_API_KEY'),
+  geminiApiKey: readEnv('GEMINI_API_KEY'),
 
   // Google / Gmail OAuth
   googleClientId: readEnv('GOOGLE_CLIENT_ID', 'GMAIL_CLIENT_ID'),
@@ -36,6 +37,8 @@ const env = {
   googlePubsubTopic: readEnv('GOOGLE_PUBSUB_TOPIC', 'GMAIL_PUBSUB_TOPIC'),
   googlePubsubAudience: readEnv('GOOGLE_PUBSUB_AUDIENCE', 'GMAIL_PUBSUB_AUDIENCE'),
   googlePubsubToken: readEnv('GOOGLE_PUBSUB_TOKEN', 'GMAIL_PUBSUB_TOKEN'),
+  googleSheetsWebhookSecret: readEnv('GOOGLE_SHEETS_WEBHOOK_SECRET'),
+  gmailMaintenanceSecret: readEnv('GMAIL_MAINTENANCE_SECRET'),
 
   // Meta (WhatsApp / Messenger / Instagram)
   metaAppId: readEnv('META_APP_ID', 'FACEBOOK_APP_ID'),
@@ -57,6 +60,9 @@ const env = {
 };
 
 /** True when Gmail OAuth can be started (client id + secret + redirect). */
+env.geminiConfigured = Boolean(env.geminiApiKey);
+env.sheetsConfigured = Boolean((readEnv('GOOGLE_CLIENT_EMAIL') && readEnv('GOOGLE_PRIVATE_KEY')) || readEnv('GOOGLE_APPLICATION_CREDENTIALS'));
+
 env.gmailConfigured = Boolean(
   env.googleClientId && env.googleClientSecret && env.googleRedirectUri
 );

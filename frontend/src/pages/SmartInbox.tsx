@@ -55,6 +55,8 @@ interface InboxMessage {
     error?: string | null;
     conversationId?: string;
     accountId?: string;
+    attachments?: Array<{ filename?: string | null; mimeType?: string; size?: number | null }>;
+    attachmentOcr?: Array<{ filename?: string; status: string; error?: string; rawText?: string; structured?: { invoiceNumber?: string | null; vendorName?: string | null; grandTotal?: number | null; currency?: string | null; lineItems?: Array<{ description?: string; quantity?: number; amount?: number }> } }>;
   };
 }
 
@@ -176,6 +178,9 @@ const SmartInbox = () => {
   const [isSending, setIsSending] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState<"all" | "high" | "medium" | "low">("all");
 
   const loadConversations = async (preferredId?: string | null) => {
     setLoading(true);
@@ -212,10 +217,24 @@ const SmartInbox = () => {
     return () => window.clearInterval(refreshTimer);
   }, []);
 
-  const filtered = useMemo(
-    () => (filter === "all" ? conversations : conversations.filter((c) => c.provider === filter)),
-    [conversations, filter]
-  );
+  const filtered = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return conversations.filter((conversation) => {
+      if (filter !== "all" && conversation.provider !== filter) return false;
+      if (unreadOnly && conversation.unreadCount === 0) return false;
+      if (priorityFilter !== "all" && !conversation.messages.some((message) => String(message.content.priority || "").toLowerCase() === priorityFilter)) return false;
+      if (!query) return true;
+      const searchable = [
+        conversation.customer.name,
+        conversation.customer.email,
+        conversation.customer.phone,
+        conversation.lastMessage?.text || "",
+        ...conversation.messages.map((message) => message.content.subject || ""),
+        ...conversation.messages.map((message) => message.content.text || ""),
+      ].join(" ").toLowerCase();
+      return searchable.includes(query);
+    });
+  }, [conversations, filter, searchQuery, unreadOnly, priorityFilter]);
 
   const selected = useMemo(
     () => conversations.find((conversation) => conversation.id === selectedId) || null,
@@ -410,6 +429,23 @@ const SmartInbox = () => {
               <p className="text-[11px] text-foreground/80 leading-relaxed mt-0.5">{message.content.summary}</p>
             </div>
           )}
+          {!outbound && message.content.attachmentOcr?.length ? (
+            <div className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wide text-primary/80">Attachment OCR</p>
+              {message.content.attachmentOcr.map((scan, index) => (
+                <div key={`${scan.filename || "attachment"}-${index}`} className="mt-2 text-[11px]">
+                  <p className="font-medium">{scan.filename || "Email attachment"} · {scan.status}</p>
+                  {scan.error ? <p className="text-destructive">{scan.error}</p> : null}
+                  {scan.structured ? (
+                    <p className="text-muted-foreground">
+                      {[scan.structured.vendorName, scan.structured.invoiceNumber, scan.structured.grandTotal != null ? `${scan.structured.currency || "INR"} ${scan.structured.grandTotal}` : null].filter(Boolean).join(" · ") || "Document fields extracted"}
+                    </p>
+                  ) : null}
+                  {scan.rawText ? <details className="mt-1"><summary className="cursor-pointer text-primary">View extracted text</summary><p className="mt-1 max-h-32 overflow-y-auto whitespace-pre-wrap text-muted-foreground">{scan.rawText}</p></details> : null}
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -481,6 +517,36 @@ const SmartInbox = () => {
               </p>
             </GlassCard>
           ))}
+        </div>
+
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input
+            aria-label="Search conversations"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder="Search customer, subject or message…"
+            className="h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:ring-2 focus:ring-primary/20"
+          />
+          <select
+            aria-label="Filter by message priority"
+            value={priorityFilter}
+            onChange={(event) => setPriorityFilter(event.target.value as "all" | "high" | "medium" | "low")}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-muted-foreground"
+          >
+            <option value="all">All priorities</option>
+            <option value="high">High priority</option>
+            <option value="medium">Medium priority</option>
+            <option value="low">Low priority</option>
+          </select>
+          <button
+            type="button"
+            aria-pressed={unreadOnly}
+            onClick={() => setUnreadOnly((value) => !value)}
+            className={`h-10 rounded-xl border px-3 text-sm font-medium ${unreadOnly ? "border-primary bg-primary/10 text-primary" : "border-slate-200 bg-white text-muted-foreground"}`}
+          >
+            {unreadOnly ? "Showing unread" : "Unread only"}
+          </button>
+          <span className="self-center text-xs text-muted-foreground">{filtered.length} of {conversations.length} conversations</span>
         </div>
 
         <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filter conversations by channel">

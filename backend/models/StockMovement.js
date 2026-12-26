@@ -42,6 +42,13 @@ const StockMovementSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Reference to the supplier purchase request, when this movement records receipt.
+    purchaseRequestId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'PurchaseRequest',
+      default: null,
+    },
+
     // Description for the action.
     description: { type: String, trim: true, default: '' },
 

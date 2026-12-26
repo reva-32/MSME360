@@ -15,6 +15,8 @@ const {
 const { safeEqual } = require('../utils/secretBox');
 const env = require('../config/env');
 const jobWorker = require('../services/jobWorker');
+const gmailScheduler = require('../services/gmailScheduler');
+const mongoose = require('mongoose');
 
 /**
  * Handle Meta Webhook Verification (required by Meta).
@@ -270,6 +272,56 @@ exports.receiveGmailWebhook = async (req, res) => {
       return res.status(200).send('OK');
     }
     return res.status(500).send('RETRY');
+  }
+};
+
+/**
+ * Authenticated external scheduler endpoint. This is a catch-up mechanism for
+ * sleeping/free hosts, not a claim that an in-process timer runs while asleep.
+ */
+exports.runGmailMaintenance = async (req, res) => {
+  const supplied = req.get('x-msme360-maintenance-secret') || '';
+  if (!env.gmailMaintenanceSecret) return res.sendStatus(503);
+  if (!safeEqual(supplied, env.gmailMaintenanceSecret)) return res.sendStatus(403);
+  if (mongoose.connection.readyState !== 1) {
+    return res.status(503).json({ success: false, error: 'Database is not ready; retry the scheduled request.' });
+  }
+  try {
+    const [polling, watchRenewal] = await Promise.all([
+      gmailScheduler.runPollingFallback(),
+      gmailScheduler.runDailyWatchRenewal(),
+    ]);
+    return res.status(202).json({ success: true, polling, watchRenewal, queuedAt: new Date().toISOString() });
+  } catch (error) {
+    console.error('[Gmail Maintenance] Enqueue failed:', error.message);
+    return res.status(503).json({ success: false, error: 'Gmail catch-up could not be queued.' });
+  }
+};
+
+/**
+ * Installable Google Apps Script onEdit trigger. The shared secret is checked
+ * before tenant lookup; the actual pull runs in the durable background worker.
+ */
+exports.receiveSheetsChangeNotification = async (req, res) => {
+  const supplied = req.get('x-msme360-sheet-secret') || '';
+  if (!env.googleSheetsWebhookSecret) return res.sendStatus(503);
+  if (!safeEqual(supplied, env.googleSheetsWebhookSecret)) return res.sendStatus(403);
+  const tenantId = String(req.body?.tenantId || '').trim();
+  if (!mongoose.isValidObjectId(tenantId)) return res.status(400).json({ success: false, error: 'A valid tenantId is required.' });
+  try {
+    const user = await User.findById(tenantId).select('googleSheetId').lean();
+    if (!user?.googleSheetId) return res.status(404).json({ success: false, error: 'No Google Sheet is connected to this tenant.' });
+    const bucket = Math.floor(Date.now() / 60_000);
+    const queued = await jobWorker.enqueueJob({
+      type: 'sheets_inventory_pull',
+      payload: { tenantId },
+      dedupeKey: `sheets_inventory_pull:${tenantId}:${bucket}`,
+      runAt: new Date(),
+    });
+    return res.status(202).json({ success: true, queued: Boolean(queued.created) });
+  } catch (error) {
+    console.error('[Sheets Webhook] Queue failed:', error.message);
+    return res.status(503).json({ success: false, error: 'Sheet change could not be queued.' });
   }
 };
 
